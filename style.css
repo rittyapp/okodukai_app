@@ -388,3 +388,13 @@ dialog h3 { margin: 0 0 8px; font-size: 17px; }
 .point-card .balance-amount { color: #5b5bd6; }
 #pointAdminBox .btn-sub { margin: 6px 0 4px; }
 #screenChild .tabbar { gap: 4px; }
+
+/* ポイントの申請ボタン：プラス＝みどり、マイナス＝あか */
+.pt-btn.pt-plus { background: #e4f6ea; color: #1f7a45; box-shadow: 0 4px 0 #9fd6b2; }
+.pt-btn.pt-minus { background: #ffe9e6; color: #b3412e; box-shadow: 0 4px 0 #f0b3a8; }
+.pt-btn small { font-weight: bold !important; font-size: 14px !important; }
+#pointBalance.minus { color: #d0443a; }
+.pt-add-row { display: flex; gap: 8px; }
+.pt-add-row .btn { flex: 1; }
+.btn-danger { background: #d9534f; color: #fff; }
+#ptButtons + .parent-only .btn-sub { margin-top: 8px; }

@@ -341,8 +341,9 @@ function bindStatic() {
   $('btnBackToParent').onclick = () => openParent('users');
   $('btnUsage').onclick = addUsage;
   $('btnAdjust').onclick = addAdjustment;
-  $('btnPtUse').onclick = pointUse;
-  $('btnPtAdd').onclick = pointAdd;
+  $('btnPtEdit').onclick = () => { CHILD.ptEditing = !CHILD.ptEditing; if (CHILD.points) renderPointButtons(); };
+  $('btnPtAdd').onclick = () => pointAdd(1);
+  $('btnPtSub').onclick = () => pointAdd(-1);
   $('btnPtName').onclick = renamePoint;
   $('btnRequestUnlock').onclick = requestUnlock;
   $('btnConfirmBonus').onclick = confirmBonus;
@@ -899,35 +900,75 @@ function renderPoints() {
   if (!p) { $('pointBalance').textContent = '-'; $('pointHistory').innerHTML = '<div class="note">よみこみ中…</div>'; return; }
   $('pointLabel').textContent = 'いまの' + p.name;
   $('pointBalance').textContent = pt(p.balance);
-  $('ptUseTitle').textContent = p.name + 'をつかう';
-  $('ptAddTitle').textContent = p.name + 'を足す（親だけ）';
-  $('btnPtUse').textContent = CHILD.asParent ? 'つかったことを記録する' : 'つかう申請をする';
-  $('ptUseAmount').placeholder = 'つかう数（いま ' + p.balance + '）';
+  $('pointBalance').classList.toggle('minus', p.balance < 0);
+  $('ptAddTitle').textContent = p.name + 'を足す・減らす（親だけ）';
+  renderPointButtons();
   const el = $('pointHistory');
   el.innerHTML = p.history.length ? p.history.map((r) => itemHtml(r)).join('') : '<div class="note">まだりれきはありません。</div>';
   if (p.history.length >= p.historyLimit) el.innerHTML += '<div class="note">最新' + p.historyLimit + '件を表示しています。</div>';
   bindItemActions(el, p.history, refreshPoints);
 }
 
-async function pointUse() {
-  if (isCooling('ptuse')) return;
-  const amount = Math.abs(Math.round(Number($('ptUseAmount').value)));
-  const memo = $('ptUseMemo').value.trim();
-  if (!amount) { toast('つかう数を入れてね', true); return; }
-  if (CHILD.points && amount > CHILD.points.balance) { toast(CHILD.points.name + 'がたりないよ（いま ' + CHILD.points.balance + '）', true); return; }
-  cool('ptuse', $('btnPtUse'));
-  $('ptUseAmount').value = '';
-  $('ptUseMemo').value = '';
-  try { toast((await api('pointUse', { childId: CHILD.id, amount, memo }, uuid())).message); } catch (e) { fail(e); }
+/** 申請ボタン（プラス＝もらう、マイナス＝つかう）。親は「ボタン編集」で追加・変更・削除 */
+function renderPointButtons() {
+  const p = CHILD.points;
+  const grid = $('ptButtons');
+  const editing = !!CHILD.ptEditing;
+  grid.classList.toggle('editing', editing);
+  $('btnPtEdit').textContent = editing ? '✔ 編集をおわる' : '✏ ボタン編集';
+  grid.innerHTML = (p.buttons || []).map((b, i) =>
+    '<button type="button" class="chore-btn pt-btn ' + (b.amount < 0 ? 'pt-minus' : 'pt-plus') + '" data-i="' + i + '">' + esc(b.name) +
+    '<small>' + signedPt(b.amount) + '</small>' + (editing ? '<span class="chore-tools"><span>✏</span></span>' : '') + '</button>').join('') +
+    (editing ? '<button type="button" class="chore-btn add" data-add="1">＋ 追加</button>' : '') +
+    (!editing && !(p.buttons || []).length ? '<div class="note">まだボタンがありません。親が「ボタン編集」で作れます。</div>' : '');
+  grid.querySelectorAll('.chore-btn').forEach((el) => {
+    if (el.dataset.add) { el.onclick = () => editPointButton(null); return; }
+    const b = p.buttons[Number(el.dataset.i)];
+    el.onclick = () => (editing ? editPointButton(b) : pressPointButton(b, el));
+    applyCool('ptb_' + b.id, el);
+  });
+}
+
+async function pressPointButton(b, el) {
+  const key = 'ptb_' + b.id;
+  if (isCooling(key)) return;
+  const p = CHILD.points;
+  const ok = await dialog(CHILD.asParent ? '記録しますか？' : '申請する？',
+    '<p style="font-size:18px;text-align:center"><b>' + esc(b.name) + '</b>（' + signedPt(b.amount) + '）</p>' +
+    (b.amount < 0 && p.balance + b.amount < 0 ? '<p class="note" style="text-align:center">' + esc(p.name) + 'がマイナス（' + pt(p.balance + b.amount) + '）になるよ</p>' : ''),
+    CHILD.asParent ? '記録する' : '申請する');
+  if (!ok) return;
+  cool(key, el);
+  try { toast((await api('pointPress', { childId: CHILD.id, buttonId: b.id }, uuid())).message); } catch (e) { fail(e); }
   refreshPoints();
 }
 
-async function pointAdd() {
+async function editPointButton(b) {
+  const pr = dialog(b ? 'ボタンを編集' : 'ボタンを追加',
+    '<label>名前</label><input id="fPbName" maxlength="20" value="' + esc(b ? b.name : '') + '" placeholder="例：しゅくだいをした／ゲーム30分">' +
+    '<label>数（プラス＝もらう、マイナス＝つかう）</label>' +
+    '<input id="fPbAmount" type="number" inputmode="numeric" value="' + (b ? b.amount : 10) + '">' +
+    '<div class="note">例：+10（もらう） / -30（つかう）。iPhoneで「-」が打てないときは下のボタンで切りかえ。</div>' +
+    '<button type="button" class="btn btn-sub" id="fPbSign" style="margin-top:6px">＋ / − を切りかえる</button>' +
+    (b ? '<label class="check"><input type="checkbox" id="fPbDelete"> このボタンを削除する</label>' : ''),
+    '保存');
+  $('fPbSign').onclick = () => { const v = Number($('fPbAmount').value) || 0; $('fPbAmount').value = -v; };
+  if (!(await pr)) return;
+  try {
+    const args = { id: b ? b.id : '', name: $('fPbName').value, amount: $('fPbAmount').value };
+    if (b && $('fPbDelete').checked) args.delete = true;
+    toast((await api('savePointButton', args, uuid())).message);
+  } catch (e) { fail(e); }
+  refreshPoints();
+}
+
+/** 親が足す（sign=1）・減らす（sign=-1） */
+async function pointAdd(sign) {
   if (isCooling('ptadd')) return;
-  const amount = Math.round(Number($('ptAddAmount').value));
+  const amount = Math.abs(Math.round(Number($('ptAddAmount').value))) * sign;
   const memo = $('ptAddMemo').value.trim();
   if (!amount) { toast('数を入れてください', true); return; }
-  cool('ptadd', $('btnPtAdd'));
+  cool('ptadd', sign > 0 ? $('btnPtAdd') : $('btnPtSub'));
   $('ptAddAmount').value = '';
   $('ptAddMemo').value = '';
   try { toast((await api('pointAdd', { childId: CHILD.id, amount, memo }, uuid())).message); } catch (e) { fail(e); }

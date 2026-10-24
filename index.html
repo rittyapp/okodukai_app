@@ -197,21 +197,24 @@
       <div class="balance-amount" id="pointBalance">-</div>
     </div>
 
-    <div class="parent-only hidden" id="pointAdminBox">
-      <div class="section-title" id="ptAddTitle">ポイントを足す（親だけ）</div>
-      <div class="form">
-        <input type="number" id="ptAddAmount" placeholder="数（マイナスで減らす）" inputmode="numeric">
-        <input type="text" id="ptAddMemo" placeholder="内容（例：テストがんばった）" maxlength="40">
-        <button class="btn btn-main" id="btnPtAdd">足す</button>
-      </div>
-      <button class="btn btn-sub" id="btnPtName">✏ ポイントの名前を変える</button>
+    <!-- 申請ボタン（プラス＝もらう、マイナス＝つかう）。編集は親だけ -->
+    <div class="section-title">申請ボタン</div>
+    <div class="chore-grid pt-grid" id="ptButtons"></div>
+    <div class="parent-only hidden">
+      <button class="btn btn-sub" id="btnPtEdit">✏ ボタン編集</button>
     </div>
 
-    <div class="section-title" id="ptUseTitle">ポイントをつかう</div>
-    <div class="form">
-      <input type="number" id="ptUseAmount" placeholder="つかう数" inputmode="numeric" min="1">
-      <input type="text" id="ptUseMemo" placeholder="なにに つかう？（例：ゲーム30分）" maxlength="40">
-      <button class="btn btn-main" id="btnPtUse">つかう申請をする</button>
+    <div class="parent-only hidden" id="pointAdminBox">
+      <div class="section-title" id="ptAddTitle">ポイントを足す・減らす（親だけ）</div>
+      <div class="form">
+        <input type="number" id="ptAddAmount" placeholder="数" inputmode="numeric" min="1">
+        <input type="text" id="ptAddMemo" placeholder="内容（例：テストがんばった）" maxlength="40">
+        <div class="pt-add-row">
+          <button class="btn btn-main" id="btnPtAdd">＋ 足す</button>
+          <button class="btn btn-danger" id="btnPtSub">− 減らす</button>
+        </div>
+      </div>
+      <button class="btn btn-sub" id="btnPtName">✏ ポイントの名前を変える</button>
     </div>
 
     <div class="section-title">りれき</div>

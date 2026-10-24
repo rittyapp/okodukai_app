@@ -24,6 +24,7 @@
  *   PICKS_<ユーザーID>        … ゴールデンチケットでえらんだもの [{ym, id, at}]。ずかんに足される（手で触らない）
  *   CONFIRM_ARMED_<ユーザーID> … v3.4 の確定開き（つぎの承認でレアが落ちる）。v3.5.3 で廃止（見つけたら消す）
  *   POINT_NAME          … ポイントの名前（家族で1つ。既定「ポイント」）。親が子の画面のポイントタブから変更する
+ *   POINT_BUTTONS       … ポイントの申請ボタン [{id, name, amount}]（プラス＝もらう、マイナス＝つかう）。親だけ編集
  *   CONFIRMED_<子供ID>  … v3.3 の確定開きの結果（v3.3 までの記録を読むためだけに使う）
  *   sess_<token>        … ログインセッション。自動で作成・削除される（手で触らない）。
  *
@@ -32,13 +33,13 @@
  *   ChoreMaster    … ChoreId / Name / BaseAmount / Active / DailyMax（家族で1日○回まで。空＝上限なし）
  *   Ledger         … 全ての記録（お金の出入り・申請・ボーナス・りそく）。残高は Status=approved の Amount 合計。
  *                    Thanks＝親が承認のときに送った「ありがとう」
- *   Points         … ポイントの記録（円の残高・ボーナス・ずかんとは別）。Type＝add（親が足した）/ use（つかった）。
- *                    ポイント残高は Status=approved の Amount 合計＋申請中の use（申請した時点でへらしておく）
+ *   Points         … ポイントの記録（円の残高・ボーナス・ずかんとは別）。Type＝add（親が足した）/ use（つかった）/ earn（もらう申請）。
+ *                    ポイント残高は Status=approved の Amount 合計＋申請中の use（申請した時点でへらしておく）。マイナスもあり
  *   PinDeviceState … PIN入力の失敗回数・ロック状態（端末＝ブラウザ単位）。TotalFails＝これまでの失敗の合計、Hidden＝親が一覧から隠した
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.6.0';
+const SERVER_VERSION = '3.7.0';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -152,8 +153,8 @@ const API = {
   addUsage: apiAddUsage_, cancelEntry: apiCancelEntry_, confirmBonus: apiConfirmBonus_,
   receiveAllowance: apiReceiveAllowance_, changeMyPin: apiChangeMyPin_,
   receiveInterest: apiReceiveInterest_, useConfirm: apiUseConfirm_,
-  points: apiPoints_, pointUse: apiPointUse_, pointDecide: apiPointDecide_,
-  pointAdd: apiPointAdd_, setPointName: apiSetPointName_,
+  points: apiPoints_, pointUse: apiPointUse_, pointDecide: apiPointDecide_, pointPress: apiPointPress_,
+  pointAdd: apiPointAdd_, setPointName: apiSetPointName_, savePointButton: apiSavePointButton_,
   // 親のみ
   zukan: apiZukan_,
   pending: apiPending_, approve: apiApprove_, reject: apiReject_, editEntry: apiEditEntry_,
@@ -169,7 +170,7 @@ const WRITE_ACTIONS = {
   approve: 1, reject: 1, editEntry: 1, revertEntry: 1, hideEntry: 1, addAdjustment: 1, saveChore: 1,
   deleteChore: 1, upsertUser: 1, deactivateUser: 1, setAppName: 1, unlockDevice: 1, repair: 1,
   receiveAllowance: 1, changeMyPin: 1, saveSettings: 1, hideDevice: 1, receiveInterest: 1, useConfirm: 1,
-  pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1
+  pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1, pointPress: 1, savePointButton: 1
 };
 
 function doPost(e) {
@@ -1699,9 +1700,9 @@ function outPoint_(r, viewer, names) {
   const hidden = isTrue_(r.Hidden);
   const o = {
     id: String(r.Id), kind: 'point', ts: toIso_(r.Timestamp), day: dayOf_(r.Timestamp), type: r.Type,
-    name: String(r.Name || (r.Type === 'use' ? 'つかった' : 'もらった')), amount: Number(r.Amount) || 0,
+    name: String(r.Name || (r.Type === 'use' ? 'つかった' : Number(r.Amount) < 0 ? 'へらした' : 'もらった')), amount: Number(r.Amount) || 0,
     status: r.Status, memo: String(r.Memo || ''), requestedBy: String(r.RequestedBy || ''), approvedBy: String(r.ApprovedBy || ''),
-    // 子供：自分が申請した「つかう」だけ、承認される前なら取り消せる
+    // 子供：自分が申請したもの（つかう・もらう）は、承認される前なら取り消せる
     canCancel: viewer.Role === 'child' && r.Status === 'pending' && String(r.ChildId) === viewer.UserId &&
       String(r.RequestedById || '') === viewer.UserId,
     canApprove: isParent && !hidden && (r.Status === 'pending' || r.Status === 'rejected'),
@@ -1719,6 +1720,7 @@ function apiPoints_(ctx) {
   const rows = pointRows_().filter(function (r) { return String(r.ChildId) === child.UserId; });
   return {
     name: pointName_(),
+    buttons: pointButtons_(),
     balance: rows.reduce(function (s, r) { return inPointBalance_(r) ? s + (Number(r.Amount) || 0) : s; }, 0),
     history: rows.filter(function (r) { return !isTrue_(r.Hidden); }).sort(byNewest_).slice(0, historyLimit_())
       .map(function (r) { return outPoint_(r, me); }),
@@ -1732,8 +1734,7 @@ function apiPointUse_(ctx) {
   const child = targetChild_(me, ctx.args.childId);
   const n = Math.abs(Math.round(Number(ctx.args.amount)));
   if (!n) throw new Error('つかう' + pointName_() + 'の数を入力してね。');
-  const bal = pointBalance_(child.UserId);
-  if (n > bal) throw new Error(pointName_() + 'がたりないよ（いま ' + bal + '）。');
+  // v3.7：マイナスになってもよい（足りなくても申請できる）
   ensurePointsSheet_();
   const isParent = me.Role === 'parent';
   appendRow_(SHEET_POINTS, {
@@ -1742,6 +1743,63 @@ function apiPointUse_(ctx) {
     ApprovedBy: isParent ? me.Name : '', ApprovedById: isParent ? me.UserId : '', ApprovedAt: isParent ? new Date() : ''
   });
   return { message: isParent ? 'きろくしました。' : '申請したよ。親が承認するまでは自分で取り消せるよ。' };
+}
+
+// ---------- 申請ボタン（プラス＝もらう、マイナス＝つかう。親だけ編集） ----------
+
+const DEFAULT_POINT_BUTTONS = [
+  { id: 'p1', name: 'しゅくだいをした', amount: 10 }, { id: 'p2', name: 'はやねはやおき', amount: 10 },
+  { id: 'p3', name: 'ゲーム30分', amount: -30 }, { id: 'p4', name: 'YouTube30分', amount: -30 }
+];
+function pointButtons_() {
+  const raw = props_().getProperty('POINT_BUTTONS');
+  if (!raw) return DEFAULT_POINT_BUTTONS.slice();
+  try {
+    return (JSON.parse(raw) || []).filter(function (b) { return b && b.id && b.name && Number(b.amount); })
+      .map(function (b) { return { id: String(b.id), name: String(b.name), amount: Math.round(Number(b.amount)) }; });
+  } catch (e) { return DEFAULT_POINT_BUTTONS.slice(); }
+}
+
+/** 申請ボタンを押す。子供は申請中（つかう＝すぐ減って見える、もらう＝承認されたら増える）、親が押したらそのまま承認済み */
+function apiPointPress_(ctx) {
+  const me = requireUser_(ctx.token);
+  const child = targetChild_(me, ctx.args.childId);
+  const b = pointButtons_().filter(function (x) { return x.id === String(ctx.args.buttonId); })[0];
+  if (!b) throw new Error('ボタンが見つかりません。画面を読みこみ直してね。');
+  ensurePointsSheet_();
+  const isParent = me.Role === 'parent';
+  appendRow_(SHEET_POINTS, {
+    Id: newId_(), Timestamp: new Date(), ChildId: child.UserId, Type: b.amount < 0 ? 'use' : 'earn', Name: b.name,
+    Amount: b.amount, Status: isParent ? 'approved' : 'pending', RequestedBy: me.Name, RequestedById: me.UserId,
+    ApprovedBy: isParent ? me.Name : '', ApprovedById: isParent ? me.UserId : '', ApprovedAt: isParent ? new Date() : ''
+  });
+  return { message: isParent ? b.name + '（' + (b.amount > 0 ? '+' : '') + b.amount + '）を記録しました。'
+    : b.name + 'を申請したよ。親の承認をまってね。' };
+}
+
+/** 申請ボタンの追加・変更・削除（親だけ）。id なし＝追加、delete＝削除 */
+function apiSavePointButton_(ctx) {
+  requireUser_(ctx.token, 'parent');
+  const a = ctx.args;
+  let list = pointButtons_();
+  if (a.delete) {
+    list = list.filter(function (b) { return b.id !== String(a.id); });
+  } else {
+    const name = String(a.name || '').trim().substring(0, 20);
+    const amount = Math.round(Number(a.amount));
+    if (!name) throw new Error('ボタンの名前を入力してください。');
+    if (!amount) throw new Error('数を入力してください（プラス＝もらう、マイナス＝つかう）。');
+    const cur = list.filter(function (b) { return b.id === String(a.id || ''); })[0];
+    if (cur) { cur.name = name; cur.amount = amount; }
+    else {
+      if (list.length >= 30) throw new Error('ボタンは30こまでです。');
+      let n = 1;
+      while (list.some(function (b) { return b.id === 'p' + n; })) n++;
+      list.push({ id: 'p' + n, name: name, amount: amount });
+    }
+  }
+  props_().setProperty('POINT_BUTTONS', JSON.stringify(list));
+  return { message: a.delete ? '削除しました。' : '保存しました。', buttons: list };
 }
 
 /** 親がポイントを足す（マイナスで訂正も可）。そのまま承認済み */

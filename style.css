@@ -398,3 +398,6 @@ dialog h3 { margin: 0 0 8px; font-size: 17px; }
 .pt-add-row .btn { flex: 1; }
 .btn-danger { background: #d9534f; color: #fff; }
 #ptButtons + .parent-only .btn-sub { margin-top: 8px; }
+
+.pt-date-label { font-size: 13px; color: var(--sub); margin: 2px 0 -4px; display: block; }
+#dlg input[type=date], #ptAddDate { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px; border: 1px solid #ddd; border-radius: 10px; background: #fff; }

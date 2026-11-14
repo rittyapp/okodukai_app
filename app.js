@@ -50,6 +50,17 @@ function signedYen(n) { return (n > 0 ? '+' : '') + yen(n); }
 /** ポイントの数（円とは別） */
 function pt(n) { return (n < 0 ? '-' : '') + Math.abs(n).toLocaleString() + 'pt'; }
 function signedPt(n) { return (n > 0 ? '+' : '') + pt(n); }
+/** 端末の日付 'yyyy-mm-dd'（d がなければ今日） */
+function localDay(d) {
+  d = d ? new Date(d) : new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+/** 日付の入力欄（今日まで・1年前から） */
+function dateInput(id, value) {
+  const t = new Date();
+  const min = localDay(new Date(t.getFullYear() - 1, t.getMonth(), t.getDate() + 1));
+  return '<input id="' + id + '" type="date" value="' + (value || localDay()) + '" max="' + localDay() + '" min="' + min + '">';
+}
 /** 記録の金額（ポイントの記録なら pt、それ以外は円） */
 function amountText(r) { return r.kind === 'point' ? signedPt(r.amount) : signedYen(r.amount); }
 const DOW = ['日', '月', '火', '水', '木', '金', '土'];
@@ -901,6 +912,8 @@ function renderPoints() {
   $('pointLabel').textContent = 'いまの' + p.name;
   $('pointBalance').textContent = pt(p.balance);
   $('pointBalance').classList.toggle('minus', p.balance < 0);
+  if (!$('ptAddDate').value) $('ptAddDate').value = localDay();
+  $('ptAddDate').max = localDay();
   $('ptAddTitle').textContent = p.name + 'を足す・減らす（親だけ）';
   renderPointButtons();
   const el = $('pointHistory');
@@ -935,11 +948,15 @@ async function pressPointButton(b, el) {
   const p = CHILD.points;
   const ok = await dialog(CHILD.asParent ? '記録しますか？' : '申請する？',
     '<p style="font-size:18px;text-align:center"><b>' + esc(b.name) + '</b>（' + signedPt(b.amount) + '）</p>' +
-    (b.amount < 0 && p.balance + b.amount < 0 ? '<p class="note" style="text-align:center">' + esc(p.name) + 'がマイナス（' + pt(p.balance + b.amount) + '）になるよ</p>' : ''),
+    (b.amount < 0 && p.balance + b.amount < 0 ? '<p class="note" style="text-align:center">' + esc(p.name) + 'がマイナス（' + pt(p.balance + b.amount) + '）になるよ</p>' : '') +
+    // 親はつけ忘れを前の日付で記録できる
+    (CHILD.asParent ? '<label>日付（つけ忘れは前の日にできます）</label>' + dateInput('fPtDate') : ''),
     CHILD.asParent ? '記録する' : '申請する');
   if (!ok) return;
+  const args = { childId: CHILD.id, buttonId: b.id };
+  if (CHILD.asParent && $('fPtDate').value !== localDay()) args.date = $('fPtDate').value;
   cool(key, el);
-  try { toast((await api('pointPress', { childId: CHILD.id, buttonId: b.id }, uuid())).message); } catch (e) { fail(e); }
+  try { toast((await api('pointPress', args, uuid())).message); } catch (e) { fail(e); }
   refreshPoints();
 }
 
@@ -971,8 +988,28 @@ async function pointAdd(sign) {
   cool('ptadd', sign > 0 ? $('btnPtAdd') : $('btnPtSub'));
   $('ptAddAmount').value = '';
   $('ptAddMemo').value = '';
-  try { toast((await api('pointAdd', { childId: CHILD.id, amount, memo }, uuid())).message); } catch (e) { fail(e); }
+  const day = $('ptAddDate').value;
+  $('ptAddDate').value = localDay();
+  try { toast((await api('pointAdd', { childId: CHILD.id, amount, memo, date: day && day !== localDay() ? day : '' }, uuid())).message); } catch (e) { fail(e); }
   refreshPoints();
+}
+
+/** ポイントの記録を直す（親だけ）：項目・数（＋／−）・日付 */
+async function editPointEntry(r, after) {
+  const pr = dialog('ポイントの記録を編集',
+    '<label>項目</label><input id="fPeName" maxlength="40" value="' + esc(r.name.replace(/^⭐[^：]*：/, '')) + '">' +
+    '<label>数（プラス＝もらう、マイナス＝つかう）</label>' +
+    '<input id="fPeAmount" type="number" inputmode="numeric" value="' + r.amount + '">' +
+    '<button type="button" class="btn btn-sub" id="fPeSign" style="margin-top:6px">＋ / − を切りかえる</button>' +
+    '<label>日付（時刻はそのまま）</label>' + dateInput('fPeDate', localDay(r.ts)) +
+    '<div class="note">メモに「' + esc(ME.name) + '編集済み」と記録されます。</div>', '保存');
+  $('fPeSign').onclick = () => { const v = Number($('fPeAmount').value) || 0; $('fPeAmount').value = -v; };
+  if (!(await pr)) return;
+  try {
+    const res = await api('pointEdit', { id: r.id, name: $('fPeName').value, amount: $('fPeAmount').value, date: $('fPeDate').value }, uuid());
+    toast(res.message);
+  } catch (e) { fail(e); }
+  after();
 }
 
 async function renamePoint() {
@@ -1047,7 +1084,7 @@ function bindItemActions(container, rows, after) {
 async function itemAction(act, r, btn, after) {
   const key = 'item_' + r.id + '_' + act; // 同じボタンの二重押しだけ防ぐ（却下→再承認はすぐできる）
   if (isCooling(key)) return;
-  if (act === 'edit') return editEntry(r, after);
+  if (act === 'edit') return r.kind === 'point' ? editPointEntry(r, after) : editEntry(r, after);
   if (act === 'cancel' && !(await dialog('取り消しますか？', '<p>' + esc(r.name) + '（' + amountText(r) + '）を取り消します。</p>', '取り消す'))) return;
   // ポイントの記録は別の操作（円の残高・ずかんには関係しない）
   if (r.kind === 'point') {

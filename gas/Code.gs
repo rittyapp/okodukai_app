@@ -39,7 +39,7 @@
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.7.0';
+const SERVER_VERSION = '3.8.0';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -153,7 +153,7 @@ const API = {
   addUsage: apiAddUsage_, cancelEntry: apiCancelEntry_, confirmBonus: apiConfirmBonus_,
   receiveAllowance: apiReceiveAllowance_, changeMyPin: apiChangeMyPin_,
   receiveInterest: apiReceiveInterest_, useConfirm: apiUseConfirm_,
-  points: apiPoints_, pointUse: apiPointUse_, pointDecide: apiPointDecide_, pointPress: apiPointPress_,
+  points: apiPoints_, pointUse: apiPointUse_, pointDecide: apiPointDecide_, pointPress: apiPointPress_, pointEdit: apiPointEdit_,
   pointAdd: apiPointAdd_, setPointName: apiSetPointName_, savePointButton: apiSavePointButton_,
   // 親のみ
   zukan: apiZukan_,
@@ -170,7 +170,7 @@ const WRITE_ACTIONS = {
   approve: 1, reject: 1, editEntry: 1, revertEntry: 1, hideEntry: 1, addAdjustment: 1, saveChore: 1,
   deleteChore: 1, upsertUser: 1, deactivateUser: 1, setAppName: 1, unlockDevice: 1, repair: 1,
   receiveAllowance: 1, changeMyPin: 1, saveSettings: 1, hideDevice: 1, receiveInterest: 1, useConfirm: 1,
-  pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1, pointPress: 1, savePointButton: 1
+  pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1, pointPress: 1, savePointButton: 1, pointEdit: 1
 };
 
 function doPost(e) {
@@ -1707,7 +1707,9 @@ function outPoint_(r, viewer, names) {
       String(r.RequestedById || '') === viewer.UserId,
     canApprove: isParent && !hidden && (r.Status === 'pending' || r.Status === 'rejected'),
     canReject: isParent && !hidden && (r.Status === 'pending' || r.Status === 'approved'),
-    canHide: isParent && !hidden && (r.Status === 'rejected' || r.Status === 'cancelled')
+    canHide: isParent && !hidden && (r.Status === 'rejected' || r.Status === 'cancelled'),
+    // 親：申請中・承認済みの記録の項目・数・日付を直せる（つけ忘れを前の日付にする等）
+    editMode: isParent && !hidden && (r.Status === 'pending' || r.Status === 'approved') ? 'full' : ''
   };
   if (names) o.childName = names[String(r.ChildId)] || String(r.ChildId);
   return o;
@@ -1760,6 +1762,21 @@ function pointButtons_() {
   } catch (e) { return DEFAULT_POINT_BUTTONS.slice(); }
 }
 
+/**
+ * 'yyyy-MM-dd' の日付に、時刻 baseTs（なければ今）をつけた日時。未来・1年より前はエラー。日付が空なら null
+ */
+function pointDate_(day, baseTs) {
+  day = String(day || '').trim();
+  if (!day) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('日付の形がちがいます。');
+  const time = Utilities.formatDate(baseTs ? new Date(baseTs) : new Date(), tz_(), 'HH:mm:ss');
+  const ts = parseLocal_(day + ' ' + time);
+  if (isNaN(ts) || dayOf_(ts) !== day) throw new Error('その日付はありません。');
+  if (day > todayStr_()) throw new Error('未来の日付にはできません。');
+  if (day < dayAdd_(todayStr_(), -366)) throw new Error('1年より前の日付にはできません。');
+  return ts;
+}
+
 /** 申請ボタンを押す。子供は申請中（つかう＝すぐ減って見える、もらう＝承認されたら増える）、親が押したらそのまま承認済み */
 function apiPointPress_(ctx) {
   const me = requireUser_(ctx.token);
@@ -1768,8 +1785,10 @@ function apiPointPress_(ctx) {
   if (!b) throw new Error('ボタンが見つかりません。画面を読みこみ直してね。');
   ensurePointsSheet_();
   const isParent = me.Role === 'parent';
+  // 親はつけ忘れを前の日付で記録できる（子供は今日のみ）
+  const when = (isParent && pointDate_(ctx.args.date)) || new Date();
   appendRow_(SHEET_POINTS, {
-    Id: newId_(), Timestamp: new Date(), ChildId: child.UserId, Type: b.amount < 0 ? 'use' : 'earn', Name: b.name,
+    Id: newId_(), Timestamp: when, ChildId: child.UserId, Type: b.amount < 0 ? 'use' : 'earn', Name: b.name,
     Amount: b.amount, Status: isParent ? 'approved' : 'pending', RequestedBy: me.Name, RequestedById: me.UserId,
     ApprovedBy: isParent ? me.Name : '', ApprovedById: isParent ? me.UserId : '', ApprovedAt: isParent ? new Date() : ''
   });
@@ -1802,7 +1821,7 @@ function apiSavePointButton_(ctx) {
   return { message: a.delete ? '削除しました。' : '保存しました。', buttons: list };
 }
 
-/** 親がポイントを足す（マイナスで訂正も可）。そのまま承認済み */
+/** 親がポイントを足す（マイナスで訂正も可）。そのまま承認済み。date で前の日付にもできる */
 function apiPointAdd_(ctx) {
   const me = requireUser_(ctx.token, 'parent');
   const child = targetChild_(me, ctx.args.childId);
@@ -1810,7 +1829,7 @@ function apiPointAdd_(ctx) {
   if (!n) throw new Error('数を入力してください（マイナスで減らすこともできます）。');
   ensurePointsSheet_();
   appendRow_(SHEET_POINTS, {
-    Id: newId_(), Timestamp: new Date(), ChildId: child.UserId, Type: 'add', Name: String(ctx.args.memo || '').trim().substring(0, 40),
+    Id: newId_(), Timestamp: pointDate_(ctx.args.date) || new Date(), ChildId: child.UserId, Type: 'add', Name: String(ctx.args.memo || '').trim().substring(0, 40),
     Amount: n, Status: 'approved', RequestedBy: me.Name, RequestedById: me.UserId,
     ApprovedBy: me.Name, ApprovedById: me.UserId, ApprovedAt: new Date()
   });
@@ -1841,6 +1860,32 @@ function apiPointDecide_(ctx) {
   }
   updateRow_(SHEET_POINTS, r._row, patch);
   return { message: { cancel: '取り消しました。', approve: '承認しました。', reject: '却下しました。', hide: '非表示にしました。' }[op] };
+}
+
+/** ポイントの記録を直す（親だけ）：項目・数（プラス／マイナス）・日付（時刻はそのまま） */
+function apiPointEdit_(ctx) {
+  const me = requireUser_(ctx.token, 'parent');
+  const r = findPoint_(ctx.args.id);
+  if (!outPoint_(r, me).editMode) throw new Error('却下・取消・非表示の記録は編集できません。');
+  const a = ctx.args;
+  const patch = {};
+  const name = String(a.name === undefined ? '' : a.name).trim().substring(0, 40);
+  if (name && name !== String(r.Name || '')) patch.Name = name;
+  if (a.amount !== undefined && a.amount !== '') {
+    const n = Math.round(Number(a.amount));
+    if (!n || !isFinite(n)) throw new Error('数を入力してください（0 にはできません）。');
+    if (n !== Number(r.Amount)) {
+      patch.Amount = n;
+      // 申請中の「つかう」は残高からすぐ引くので、プラス／マイナスが変わったら種類も合わせる
+      if (r.Type !== 'add') patch.Type = n < 0 ? 'use' : 'earn';
+    }
+  }
+  const ts = pointDate_(a.date, r.Timestamp);
+  if (ts && dayOf_(ts) !== dayOf_(r.Timestamp)) patch.Timestamp = ts;
+  if (!Object.keys(patch).length) return { message: '変更はありませんでした。' };
+  patch.Memo = appendMemo_(r.Memo, '［' + me.Name + '編集済み］');
+  updateRow_(SHEET_POINTS, r._row, patch);
+  return { message: '編集しました。' };
 }
 
 /** ポイントの名前（家族で1つ） */

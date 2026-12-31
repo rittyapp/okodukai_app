@@ -34,7 +34,7 @@ const $ = (id) => document.getElementById(id);
 
 // ===================== 小物 =====================
 
-let WIFI_BUSY = false; // 「Youtubeを見る」の結果待ち
+let WIFI_BUSY = ''; // 切り替え中なら 'on' / 'off'。 「Youtubeを見る」の結果待ち
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* 保存できなくても動く */ } }
 function ssGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
@@ -337,7 +337,7 @@ function bindStatic() {
   $('btnBackToParent').onclick = () => openParent('users');
   $('btnUsage').onclick = addUsage;
   $('btnAdjust').onclick = addAdjustment;
-  $('btnWifiUse').onclick = useWifi;
+  $('btnWifiUse').onclick = toggleWifi;
   $('btnPtEdit').onclick = () => { CHILD.ptEditing = !CHILD.ptEditing; if (CHILD.points) renderPointButtons(); };
   $('btnPtAdd').onclick = () => pointAdd(1);
   $('btnPtSub').onclick = () => pointAdd(-1);
@@ -360,8 +360,8 @@ function bindStatic() {
   $('btnOpenSheet').onclick = openSheet;
   $('btnSaveAppName').onclick = saveLook;
   $('btnSaveSettings').onclick = saveSettings;
-  $('btnWifiOn').onclick = () => forceWifi(true);
-  $('btnWifiOff').onclick = () => forceWifi(false);
+  $('btnWifiForce').onclick = forceWifi;
+  document.addEventListener('visibilitychange', refreshWifiOnShow);
   $('btnWifiPair').onclick = pairWifi;
   $('btnRepair').onclick = repair;
 }
@@ -1015,27 +1015,50 @@ async function renamePoint() {
 
 // ===================== 「Youtubeを見る」（お手伝い1回 → Wi-Fiを1回オン） =====================
 
-function wifiHm(iso) { const d = new Date(iso); return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); }
+/** 「15:12」「あした 5:00」「1/3 5:00」 */
+function wifiHm(iso) {
+  const d = new Date(iso);
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  return (days === 0 ? '' : days === 1 ? 'あした ' : (d.getMonth() + 1) + '/' + d.getDate() + ' ') + d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+/** 画面を開いたままでも、時刻をすぎたら「分からない」に落とす */
+function wifiNow(s) {
+  return s.known && s.until && new Date(s.until) <= new Date() ? Object.assign({}, s, { known: false, on: false, until: '', mine: false }) : s;
+}
+/** いまの状態の1行と、スイッチの見た目 */
+function paintWifi(stateEl, sw, s, disabled) {
+  const on = WIFI_BUSY ? WIFI_BUSY === 'on' : s.on;
+  stateEl.textContent = WIFI_BUSY ? (on ? 'オンにしています…' : 'オフにしています…')
+    : !s.known ? (s.offline ? '家とつながっていません' : 'いまの状態を確かめています')
+      : s.on ? 'いま オン' + (s.until ? '（' + wifiHm(s.until) + 'まで）' : '')
+        : 'いま オフ' + (s.until ? '（' + wifiHm(s.until) + (s.by === 'hold' ? 'まで）' : 'に オン）') : '');
+  stateEl.classList.toggle('on', on);
+  sw.setAttribute('aria-checked', String(on));
+  sw.textContent = on ? 'オン' : 'オフ';
+  sw.classList.toggle('busy', !!WIFI_BUSY);
+  sw.disabled = !!WIFI_BUSY || disabled;
+}
 
-/** 子供の画面のボタン。ざんだか・おてつだいのタブに出す（親が子の画面を見ているときは残りの回数だけ） */
+/** 子供の画面のスイッチ。ざんだか・おてつだいのタブに出す（親が子の画面を見ているときは見るだけ） */
 function renderWifi() {
   const w = CHILD && CHILD.data && CHILD.data.wifi;
   const onTab = !$('childPaneMoney').classList.contains('hidden') || !$('childPaneChore').classList.contains('hidden');
   $('wifiCard').classList.toggle('hidden', !w || !onTab);
   if (!w) return;
-  const until = w.state.on && w.state.until && new Date(w.state.until) > new Date() ? w.state.until : '';
+  const s = wifiNow(w.state);
   const h = new Date().getHours();
   const closed = h < w.from || h >= w.to;
-  const btn = $('btnWifiUse');
-  btn.classList.toggle('hidden', !!CHILD.asParent);
-  btn.disabled = !!WIFI_BUSY || !!until || closed || w.rights < 1 || !w.paired;
-  btn.textContent = WIFI_BUSY ? 'Wi-Fiをオンにしています…' : '▶ Youtubeを見る';
+  const stopped = s.known && !s.on && s.by === 'hold';
+  $('btnWifiUse').classList.toggle('hidden', !!CHILD.asParent);
+  paintWifi($('wifiState'), $('btnWifiUse'), s, s.on ? !s.mine : (closed || stopped || w.rights < 1 || !w.paired));
   $('wifiTickets').textContent = '🎫'.repeat(w.rights) + '・'.repeat(Math.max(0, w.max - w.rights)) + ' あと' + w.rights + '回';
-  $('wifiNote').textContent = WIFI_BUSY ? '10秒くらいまってね' : until ? 'いま つかえるよ（' + wifiHm(until) + 'まで）'
+  $('wifiNote').textContent = WIFI_BUSY ? '10秒くらいまってね'
     : !w.paired ? 'まだ準備中だよ'
-      : closed ? '見られるのは ' + w.from + '時から ' + w.to + '時までだよ'
-      : w.rights < 1 ? (w.needApprove ? 'お手伝いをして、承認してもらうと1回見られるよ' : 'お手伝いを1回すると、1回見られるよ')
-        : '1回 ' + w.minutes + '分';
+      : s.on ? (s.mine ? '見おわったら オフにできるよ' : '回数は へらずに 見られるよ')
+        : stopped ? 'おうちの人が オフにしているよ'
+          : closed ? '見られるのは ' + w.from + '時から ' + w.to + '時までだよ'
+            : w.rights < 1 ? (w.needApprove ? 'お手伝いをして、承認してもらうと1回見られるよ' : 'お手伝いを1回すると、1回見られるよ')
+              : 'オンにすると 1回 ' + w.minutes + '分 見られるよ';
 }
 
 /** 結果を待つ。切り替え中はWi-Fiが切れることがあるので、通信の失敗は無視して聞き直す */
@@ -1054,44 +1077,52 @@ async function waitWifi(id) {
   throw new Error('結果を確かめられませんでした。Wi-Fiにつながるか見てみてね。');
 }
 
-async function useWifi() {
+async function toggleWifi() {
   if (WIFI_BUSY || !CHILD || !CHILD.data || !CHILD.data.wifi) return;
-  const ok = await dialog('Youtubeを見る？', '<p style="font-size:18px;text-align:center"><b>1回</b>つかって <b>' + CHILD.data.wifi.minutes + '分</b> 見られるよ</p>', '見る');
+  const on = !wifiNow(CHILD.data.wifi.state).on;
+  const ok = on
+    ? await dialog('Youtubeを見る？', '<p style="font-size:18px;text-align:center"><b>1回</b>つかって <b>' + CHILD.data.wifi.minutes + '分</b> 見られるよ</p>', '見る')
+    : await dialog('もう おわりにする？', '<p style="font-size:18px;text-align:center">のこりの時間は なくなるよ。<br>つかった1回は もどらないよ。</p>', 'おわる');
   if (!ok) return;
-  WIFI_BUSY = true;
+  WIFI_BUSY = on ? 'on' : 'off';
   renderWifi();
   try {
-    const s = await waitWifi((await api('wifiUse', {}, uuid())).id);
-    toast(s.until ? 'Wi-Fiがオンになったよ！（' + wifiHm(s.until) + 'まで）' : 'Wi-Fiがオンになったよ！');
-    confetti(24);
+    const s = await waitWifi((await api(on ? 'wifiUse' : 'wifiEnd', {}, uuid())).id);
+    toast(!on ? 'おわりにしたよ。' : s.until ? 'Wi-Fiがオンになったよ！（' + wifiHm(s.until) + 'まで）' : 'Wi-Fiがオンになったよ！');
+    if (on) confetti(24);
   } catch (e) { fail(e); }
-  WIFI_BUSY = false;
+  WIFI_BUSY = '';
   if (CHILD) { renderWifi(); refreshChild(); }
 }
 
+let WIFI_PARENT = null; // 親の画面に出している状態
 function renderParentWifi(w) {
+  WIFI_PARENT = w;
   $('wifiParentCard').classList.toggle('hidden', !w);
   if (!w) return;
-  const s = w.state;
-  const until = s.until ? '（' + wifiHm(s.until) + 'まで）' : '';
-  $('wifiParentNote').textContent = (!w.paired ? '接続コードがまだありません（設定タブ）。'
-    : !s.until ? '時間割どおり' : (s.on ? 'オン' : 'オフ') + until) +
-    (w.children.length ? ' ／ のこり：' + w.children.map((c) => c.name + ' ' + c.rights + '回').join('、') : '');
-  ['btnWifiOn', 'btnWifiOff'].forEach((id) => { $(id).disabled = !!WIFI_BUSY || !w.paired; });
+  paintWifi($('wifiParentState'), $('btnWifiForce'), wifiNow(w.state), !w.paired);
+  $('wifiParentNote').textContent = WIFI_BUSY ? '10秒くらいかかります'
+    : (!w.paired ? '接続コードがまだありません（設定タブ）。' : '') +
+      (w.children.length ? 'のこり：' + w.children.map((c) => c.name + ' ' + c.rights + '回').join('、') : '');
 }
 
-async function forceWifi(on) {
-  if (WIFI_BUSY) return;
-  if (!(await dialog(on ? '強制オン' : '強制オフ', '<p>Youtube用のWi-Fiを' + (on ? 'オン' : 'オフ') + 'にします。次の時間割の切り替わりまで続きます。</p>', on ? 'オンにする' : 'オフにする'))) return;
-  WIFI_BUSY = true;
-  ['btnWifiOn', 'btnWifiOff'].forEach((id) => { $(id).disabled = true; });
-  $('wifiParentNote').textContent = '切り替えています…（10秒くらい）';
+async function forceWifi() {
+  if (WIFI_BUSY || !WIFI_PARENT) return;
+  const on = !wifiNow(WIFI_PARENT.state).on;
+  WIFI_BUSY = on ? 'on' : 'off';
+  renderParentWifi(WIFI_PARENT);
   try {
     await waitWifi((await api('wifiForce', { on }, uuid())).id);
     toast(on ? 'オンにしました。' : 'オフにしました。');
   } catch (e) { fail(e); }
-  WIFI_BUSY = false;
-  if (!CHILD && ME) refreshPending();
+  WIFI_BUSY = '';
+  if (!CHILD && ME) { renderParentWifi(WIFI_PARENT); refreshPending(); }
+}
+
+/** ホーム画面のアイコンから戻ってきたときなどに、いまの状態を読み直す */
+function refreshWifiOnShow() {
+  if (document.hidden || WIFI_BUSY || !ME || document.querySelector('dialog[open]')) return;
+  if (CHILD) { if (CHILD.data && CHILD.data.wifi) refreshChild(); } else if (WIFI_PARENT) refreshPending();
 }
 
 /** 接続コード（接続先のURLと合言葉をまとめたもの）。ホームアシスタントに貼り付ける */

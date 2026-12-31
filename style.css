@@ -405,7 +405,16 @@ dialog h3 { margin: 0 0 8px; font-size: 17px; }
 /* 「Youtubeを見る」（v3.9） */
 .wifi-card { background: #fff; border: 2px solid #ff8a80; border-radius: 16px; padding: 12px; margin: 0 0 14px; text-align: center; }
 .wifi-title { font-weight: bold; }
-.wifi-btn { background: #e53935; color: #fff; font-size: 18px; }
-.wifi-btn:disabled { background: #c9c9c9; }
+.wifi-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+.wifi-row .wifi-title { font-size: 17px; }
+.wifi-state { font-size: 15px; font-weight: bold; color: var(--sub); margin-top: 2px; }
+.wifi-state.on { color: #1b7f3b; }
+.wifi-switch { flex: none; position: relative; width: 84px; height: 44px; border: 0; border-radius: 22px; background: #8a8a8a; color: #fff; font: inherit; font-size: 14px; font-weight: bold; padding: 0 12px 0 40px; text-align: center; cursor: pointer; transition: background .2s; }
+.wifi-switch::before { content: ''; position: absolute; top: 4px; left: 4px; width: 36px; height: 36px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .2s; }
+.wifi-switch[aria-checked=true] { background: #1b7f3b; padding: 0 40px 0 12px; }
+.wifi-switch[aria-checked=true]::before { left: 44px; }
+.wifi-switch:disabled { opacity: .45; cursor: default; }
+.wifi-switch.busy { opacity: 1; animation: wifiBusy 1s ease-in-out infinite alternate; }
+@keyframes wifiBusy { from { opacity: 1; } to { opacity: .45; } }
 .wifi-tickets { font-weight: bold; margin-top: 6px; }
 .wifi-note { font-size: 13px; margin-top: 4px; }

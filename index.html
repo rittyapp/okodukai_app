@@ -122,7 +122,13 @@
 
   <!-- 「Youtubeを見る」：お手伝い1回で1回、Wi-Fiをオンにできる（設定で有効にした家庭だけ） -->
   <div class="wifi-card hidden" id="wifiCard">
-    <button class="btn wifi-btn" id="btnWifiUse">▶ Youtubeを見る</button>
+    <div class="wifi-row">
+      <div>
+        <div class="wifi-title">▶ Youtubeを見る</div>
+        <div class="wifi-state" id="wifiState"></div>
+      </div>
+      <button type="button" class="wifi-switch" id="btnWifiUse" role="switch" aria-checked="false" aria-label="Youtubeを見る"></button>
+    </div>
     <div class="wifi-tickets" id="wifiTickets"></div>
     <div class="wifi-note" id="wifiNote"></div>
   </div>
@@ -286,13 +292,15 @@
 
   <div class="pane" id="parentPanePending">
     <div class="wifi-card hidden" id="wifiParentCard">
-      <div class="wifi-title">Youtube用のWi-Fi</div>
-      <div class="wifi-note" id="wifiParentNote"></div>
-      <div class="pt-add-row">
-        <button class="btn btn-main" id="btnWifiOn">強制オン</button>
-        <button class="btn btn-danger" id="btnWifiOff">強制オフ</button>
+      <div class="wifi-row">
+        <div>
+          <div class="wifi-title">Youtube用のWi-Fi</div>
+          <div class="wifi-state" id="wifiParentState"></div>
+        </div>
+        <button type="button" class="wifi-switch" id="btnWifiForce" role="switch" aria-checked="false" aria-label="Youtube用のWi-Fi（強制オン・オフ）"></button>
       </div>
-      <div class="note">次の時間割の切り替わりまで続きます。切り替えるとき、ほかのWi-Fiも数秒切れることがあります。</div>
+      <div class="wifi-note" id="wifiParentNote"></div>
+      <div class="note">押すと強制オン・強制オフになり、次の時間割の切り替わりまで続きます。切り替えるとき、ほかのWi-Fiも数秒切れることがあります。</div>
     </div>
     <div class="section-title">承認待ち</div>
     <div id="pendingList"></div>

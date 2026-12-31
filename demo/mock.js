@@ -136,6 +136,7 @@
     // 「Youtubeを見る」：お試しでは、ホームアシスタントのふりをする（下の fetch）
     props.WIFI_ENABLED = 'true';
     props.WIFI_KEY = 'demo';
+    if (!window.OKD_NO_BRIDGE) { cache.wifi_seen = '1'; props.WIFI_STATE = JSON.stringify({ on: false, until: '', by: 'table', at: 0 }); }
     props.WIFI_START = new Date(dayStr(0) + 'T00:00:00+09:00').toISOString();
     // りそく：先月から月1%（先月分を「うけとる」ところから試せる）
     props.INTEREST_YEN_RATE = '1';
@@ -154,11 +155,14 @@
       await new Promise((r) => setTimeout(r, 350)); // 実物に近い待ち時間
       Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
       const out = S.doPost({ postData: { contents: init.body } });
-      if (/"action":"wifi(Use|Force)"/.test(init.body) && !window.OKD_NO_BRIDGE) { // 3秒後に切り替わったことにする
+      if (/"action":"wifi(Use|End|Force)"/.test(init.body) && !window.OKD_NO_BRIDGE) { // 3秒後に切り替わったことにする
         setTimeout(() => {
           Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
           const c = bridge('bridgeWait');
-          if (c) bridge('bridgeDone', { id: c.id, ok: true, on: c.kind !== 'off', until: new Date(Date.now() + (c.minutes || 60) * 60000).toISOString() });
+          if (c) {
+            const until = c.kind === 'end' ? '' : new Date(Date.now() + (c.minutes || 60) * 60000).toISOString();
+            bridge('bridgeDone', { id: c.id, ok: true, on: c.kind === 'use' || c.kind === 'on', until, by: until ? 'hold' : 'table', at: Date.now() });
+          }
         }, 3000);
       }
       return { text: async () => out.s };

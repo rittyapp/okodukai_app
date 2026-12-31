@@ -113,6 +113,7 @@
 |---|---|
 | `index.html` / `style.css` / `app.js` | 画面（GitHub Pages） |
 | `zukan.js` | ずかん100種（ずかんID・絵文字・名前・3段階の豆知識・イラストと写真）。ID と順番は `gas/Code.gs` の `ZUKAN_POOL` と同じなので変えない（文章は自由に直してよい。足すときは両方の最後に追加） |
+| `sw.js` | 申請の通知を出すだけの Service Worker（キャッシュはしない） |
 | `CREDITS.md` | ずかんの画像のクレジット（イラスト：Microsoft Fluent Emoji／写真：Wikimedia Commons の作者とライセンス） |
 | `config.js` | 公開してよい設定（バージョン・共通クライアントID・原本ID） |
 | `icons/` | 標準アイコン（ホーム画面のアイコンは画面側で描く。manifest は使わない：アイコンが接続先つきのURLを開くように） |

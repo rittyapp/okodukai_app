@@ -9,6 +9,7 @@
  *   okd_token     … Googleログインのセッション（端末に残る）
  *   okd_device    … PINロック判定用の端末ID
  *   okd_look      … アプリ名・アイコンのキャッシュ（起動直後の表示用）
+ *   okd_push      … この端末で申請の通知をオンにした親（okd_push_later … 案内の「あとで」を押した）
  *   okd_oauth     … Googleログインの往復中だけ使う state
  * sessionStorage
  *   okd_pin_token … PINログインのセッション（タブを閉じると消える。兄弟で同じ端末を使う想定）
@@ -315,6 +316,8 @@ function bindStatic() {
   $('btnCloseQr').onclick = () => $('qrOverlay').classList.add('hidden');
   $('btnChangeApi').onclick = async () => {
     if (!(await dialog('接続先を変更', '<p>この端末の接続先とログイン情報を消して、初期設定の画面に戻ります。</p>', '変更する'))) return;
+    await pushDrop();
+    lsSet('okd_push', null);
     clearSession();
     lsSet('okd_api', null);
     API_URL = '';
@@ -363,6 +366,12 @@ function bindStatic() {
   $('btnWifiForce').onclick = forceWifi;
   document.addEventListener('visibilitychange', refreshWifiOnShow);
   $('btnWifiPair').onclick = pairWifi;
+  $('btnPushOn').onclick = pushEnable;
+  $('btnPushCardOn').onclick = pushEnable;
+  $('btnPushCardLater').onclick = () => { lsSet('okd_push_later', '1'); renderPush(); };
+  $('btnPushTest').onclick = pushTest;
+  $('btnPushOff').onclick = pushDisable;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', onPushMessage);
   $('btnRepair').onclick = repair;
 }
 
@@ -620,15 +629,20 @@ function clearSession() {
 
 function logout() {
   const t = TOKEN;
+  // 通知をオンにした親がログアウトしたら、この端末への通知も止める（次に同じ親がログインすると自動で戻る）
+  const drop = t && ME && pushStatus() === 'on' ? pushDrop() : null;
+  if (drop) lsSet('okd_push', JSON.stringify({ u: ME.userId }));
   clearSession();
-  if (t) { TOKEN = t; api('logout').catch(() => {}); TOKEN = null; }
+  // api() は呼んだ時点の TOKEN を使う。通知の解除が済んでからログインを消す
+  const bye = () => { const now = TOKEN; TOKEN = t; api('logout').catch(() => {}); TOKEN = now; };
+  if (drop) drop.then(bye); else if (t) bye();
   showLogin();
   loginMsg('');
 }
 
 function enterApp(info) {
   ME = { userId: info.userId, role: info.role, name: info.name };
-  if (ME.role === 'parent') openParent('pending');
+  if (ME.role === 'parent') { openParent('pending'); pushSync(); }
   else openChild(ME.userId, false);
 }
 
@@ -1889,6 +1903,7 @@ function openParent(tab) {
   CHILD = null;
   show('screenParent');
   $('parentName').textContent = ME.name;
+  renderPush();
   parentTab(tab || 'pending');
 }
 
@@ -2113,4 +2128,121 @@ async function repair() {
     const r = await api('repair', {}, uuid());
     await dialog('修復の結果', '<ul>' + r.report.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>', 'OK', true);
   } catch (e) { fail(e); }
+}
+
+// ===================== 申請の通知（親の端末） =====================
+// sw.js は通知を出すためだけに使う（ファイルのキャッシュはしない）。
+// okd_push … この端末で通知をオンにした親 {u: ユーザーID, ep: 宛先, at: 最後に登録した時刻}
+
+let PUSH_BUSY = false;
+
+function pushSaved() { try { return JSON.parse(lsGet('okd_push')) || {}; } catch (e) { return {}; } }
+
+/** 'on' / 'off' / 'denied'（端末で拒否中）/ 'home'（iPhoneでホーム画面から開いていない）/ 'none'（非対応） */
+function pushStatus() {
+  if (window.OKD_DEMO) return 'none';
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+    return ios && !navigator.standalone ? 'home' : 'none';
+  }
+  if (Notification.permission === 'denied') return 'denied';
+  return Notification.permission === 'granted' && ME && pushSaved().u === ME.userId ? 'on' : 'off';
+}
+
+const PUSH_NOTES = {
+  on: 'オンです。子供が申請すると、この端末に通知が届きます。',
+  off: '子供が申請すると、この端末に通知が届くようにします。押したあと「許可」をえらんでください。',
+  denied: 'この端末の設定で、通知が止められています。スマホの設定で、このアプリ（またはブラウザ）の通知を許可してから開き直してください。',
+  home: 'iPhone・iPadでは、ホーム画面に追加したアイコンから開くと、通知をオンにできます（iOS 16.4 以降）。',
+  none: 'このブラウザは通知に対応していません。'
+};
+
+function renderPush() {
+  const st = pushStatus();
+  $('pushNote').textContent = PUSH_NOTES[st];
+  $('btnPushOn').classList.toggle('hidden', st !== 'off');
+  $('btnPushTest').classList.toggle('hidden', st !== 'on');
+  $('btnPushOff').classList.toggle('hidden', st !== 'on');
+  $('pushCard').classList.toggle('hidden', !(st === 'off' || st === 'home') || !!lsGet('okd_push_later'));
+  $('pushCardNote').textContent = PUSH_NOTES[st];
+  $('btnPushCardOn').classList.toggle('hidden', st !== 'off');
+}
+
+function b64uBytes(s) {
+  return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+}
+
+/** 通知の宛先を作り（あれば使い回し）、サーバーに登録する。許可済みのときだけ呼ぶ */
+async function pushSubscribe() {
+  const key = b64uBytes((await api('pushKey', {}, uuid())).key);
+  await navigator.serviceWorker.register('sw.js?api=' + encodeURIComponent(API_URL));
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  const old = sub && sub.options && sub.options.applicationServerKey;
+  if (sub && !(old && String(new Uint8Array(old)) === String(key))) { await sub.unsubscribe(); sub = null; } // 鍵が変わった
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api('pushOn', { sub: sub.toJSON() }, uuid());
+  lsSet('okd_push', JSON.stringify({ u: ME.userId, ep: sub.endpoint, at: Date.now() }));
+}
+
+async function pushEnable() {
+  if (PUSH_BUSY) return;
+  PUSH_BUSY = true;
+  try {
+    // 許可の画面は、押した直後でないと出せない（iPhone）
+    const p = await Notification.requestPermission();
+    if (p === 'granted') {
+      toast('通知を準備しています…');
+      await pushSubscribe();
+      await api('pushTest', { endpoint: pushSaved().ep });
+      toast('通知をオンにしました。テスト通知を送りました。');
+    } else toast(p === 'denied' ? PUSH_NOTES.denied : '通知は許可されませんでした。', true);
+  } catch (e) { fail(e); }
+  PUSH_BUSY = false;
+  renderPush();
+}
+
+async function pushTest() {
+  if (isCooling('pushTest')) return;
+  cool('pushTest', $('btnPushTest'));
+  try { toast((await api('pushTest', { endpoint: pushSaved().ep })).message); } catch (e) { fail(e); }
+}
+
+/** この端末の宛先を消す。サーバーに届かなくても、端末側が消えていれば届かなくなる */
+async function pushDrop() {
+  const ep = pushSaved().ep;
+  if (!ep) return;
+  const tasks = [api('pushOff', { endpoint: ep }, uuid())];
+  tasks.push(navigator.serviceWorker.getRegistration().then((r) => r && r.pushManager.getSubscription()).then((s) => s && s.unsubscribe()));
+  await Promise.allSettled(tasks);
+}
+
+async function pushDisable() {
+  if (PUSH_BUSY) return;
+  PUSH_BUSY = true;
+  await pushDrop();
+  PUSH_BUSY = false;
+  lsSet('okd_push', null);
+  lsSet('okd_push_later', '1');
+  toast('通知をオフにしました。');
+  renderPush();
+}
+
+/** 親が開いたとき：宛先は端末の都合で変わることがあるので、1日1回登録し直す（失敗しても次に開いたときにやり直す） */
+async function pushSync() {
+  if (pushStatus() !== 'on' || PUSH_BUSY) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    const s = pushSaved();
+    if (sub && sub.endpoint === s.ep && Date.now() - s.at < 24 * 3600e3) return;
+    await pushSubscribe();
+  } catch (e) { /* 次に開いたときに */ }
+}
+
+/** 通知が届いた・押された（sw.js から）。承認待ちを開いている・開くなら新しくする */
+function onPushMessage(e) {
+  if (!ME || ME.role !== 'parent' || document.querySelector('dialog[open]')) return;
+  if (e.data === 'open') openParent('pending');
+  else if (e.data === 'new' && !CHILD && !$('parentPanePending').classList.contains('hidden')) refreshPending();
 }

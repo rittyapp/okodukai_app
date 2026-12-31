@@ -28,6 +28,8 @@
  *   WIFI_ENABLED / WIFI_MAX / WIFI_MINUTES / WIFI_NEED_APPROVE / WIFI_FROM / WIFI_TO / WIFI_START … 「Youtubeを見る」（有効・ためられる回数・1回の分・承認後に権利にするか・子供が押せる時間帯（時）・数え始めた日時）。設定タブから変更
  *   WIFI_KEY            … ホームアシスタントとの合言葉。設定タブの「接続コードを作る」で作る（人に見せない）
  *   WIFI_STATE          … ホームアシスタントから最後に届いたWi-Fiの状態 {on, until, by, at}
+ *   PUSH_VAPID          … 申請の通知を送るための鍵。最初に通知をオンにしたときに自動で作る（人に見せない。消すと全端末でオンにし直し）
+ *   PUSH_DEV_<…>        … 通知を受け取る親の端末。自動で作成・削除される（手で触らない）
  *   CONFIRMED_<子供ID>  … v3.3 の確定開きの結果（v3.3 までの記録を読むためだけに使う）
  *   sess_<token>        … ログインセッション。自動で作成・削除される（手で触らない）。
  *
@@ -43,7 +45,7 @@
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.11.0';
+const SERVER_VERSION = '3.12.0';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -167,6 +169,7 @@ const API = {
   bridgeWait: apiBridgeWait_, bridgeDone: apiBridgeDone_, bridgeState: apiBridgeState_,
   // 親のみ
   wifiForce: apiWifiForce_, wifiPair: apiWifiPair_,
+  pushKey: apiPushKey_, pushOn: apiPushOn_, pushOff: apiPushOff_, pushTest: apiPushTest_,
   zukan: apiZukan_,
   pending: apiPending_, approve: apiApprove_, reject: apiReject_, editEntry: apiEditEntry_,
   revertEntry: apiRevertEntry_, hideEntry: apiHideEntry_, addAdjustment: apiAddAdjustment_,
@@ -182,7 +185,8 @@ const WRITE_ACTIONS = {
   deleteChore: 1, upsertUser: 1, deactivateUser: 1, setAppName: 1, unlockDevice: 1, repair: 1,
   receiveAllowance: 1, changeMyPin: 1, saveSettings: 1, hideDevice: 1, receiveInterest: 1, useConfirm: 1,
   pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1, pointPress: 1, savePointButton: 1, pointEdit: 1,
-  wifiUse: 1, wifiEnd: 1, wifiForce: 1, wifiPair: 1, bridgeDone: 1
+  wifiUse: 1, wifiEnd: 1, wifiForce: 1, wifiPair: 1, bridgeDone: 1,
+  pushKey: 1, pushOn: 1, pushOff: 1
 };
 
 function doPost(e) {
@@ -200,6 +204,7 @@ function doPost(e) {
     const data = WRITE_ACTIONS[req.action]
       ? withLock_(function () { return withDedupe_(req.requestId, run); })
       : run();
+    flushPush_(); // ロックを外してから送る
     return json_({ ok: true, data: data });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message ? err.message : err) });
@@ -859,6 +864,7 @@ function addLedger_(o) {
   }, o);
   Object.assign(row, rollOnApprove_(row));
   appendRow_(SHEET_LEDGER, row);
+  if (row.Status === 'pending') queueRequestPush_(row.ChildId, requestText_(row));
   return row;
 }
 function appendMemo_(memo, add) {
@@ -1759,6 +1765,7 @@ function apiPointUse_(ctx) {
     Amount: -n, Status: isParent ? 'approved' : 'pending', RequestedBy: me.Name, RequestedById: me.UserId,
     ApprovedBy: isParent ? me.Name : '', ApprovedById: isParent ? me.UserId : '', ApprovedAt: isParent ? new Date() : ''
   });
+  if (!isParent) queueRequestPush_(child.UserId, pointName_() + 'をつかう：' + (String(ctx.args.memo || '').trim().substring(0, 40) || 'メモなし') + '（' + n + '）');
   return { message: isParent ? 'きろくしました。' : '申請したよ。親が承認するまでは自分で取り消せるよ。' };
 }
 
@@ -1807,6 +1814,7 @@ function apiPointPress_(ctx) {
     Amount: b.amount, Status: isParent ? 'approved' : 'pending', RequestedBy: me.Name, RequestedById: me.UserId,
     ApprovedBy: isParent ? me.Name : '', ApprovedById: isParent ? me.UserId : '', ApprovedAt: isParent ? new Date() : ''
   });
+  if (!isParent) queueRequestPush_(child.UserId, pointName_() + '：' + b.name + '（' + (b.amount > 0 ? '+' : '') + b.amount + '）');
   return { message: isParent ? b.name + '（' + (b.amount > 0 ? '+' : '') + b.amount + '）を記録しました。'
     : b.name + 'を申請したよ。親の承認をまってね。' };
 }
@@ -2154,6 +2162,303 @@ function apiBridgeState_(ctx) {
   saveWifiState_(ctx.args);
   return { message: 'ok' };
 }
+
+// ===================== 申請の通知（Web Push。v3.12） =====================
+// 子供の申請が来たら、通知をオンにした親の端末へ知らせる。
+// 外部サービスの登録はいらない：ブラウザ標準の Web Push（RFC 8030 / 8291 / 8292）を、このスクリプトから直接送る。
+//   端末の宛先 … スクリプトプロパティ PUSH_<宛先のハッシュ> = {userId, endpoint, p256dh, auth, at}
+//   署名の鍵   … スクリプトプロパティ PUSH_VAPID。最初の1台が通知をオンにしたときに自動で作る（人に見せない）
+// 送るのは書き込みが終わってロックを外した後。通知に失敗しても、申請そのものは必ず成功する。
+
+const PUSH_PREFIX = 'PUSH_DEV_';
+const PUSH_TTL_S = 24 * 60 * 60;       // 端末の電源が切れていても、1日以内なら後から届く
+const PUSH_JWT_EXP_S = 12 * 60 * 60;   // 署名の有効期間（決まりで24時間まで）
+const PUSH_MAX_PER_USER = 10;
+const PUSH_QUEUE_ = [];                // 1回のリクエスト内だけ使う
+
+/** 申請を1件、通知の列に入れる（送るのは doPost の最後） */
+function queueRequestPush_(childId, what) {
+  PUSH_QUEUE_.push({ childId: String(childId), what: what });
+}
+function requestText_(r) {
+  if (r.Type === 'unlock_request') return 'お手伝いの追加（上限をこえてやりたい）';
+  const n = Math.abs(Number(r.Amount) || 0);
+  if (r.Type === 'usage') return 'つかった：' + (r.ChoreName || 'お金') + '（' + n + '円）';
+  return labelOf_(r) + '（' + n + '円）';
+}
+function flushPush_() {
+  const list = PUSH_QUEUE_.splice(0);
+  if (!list.length) return;
+  try {
+    const subs = pushSubs_();
+    if (!subs.length) return;
+    const users = allUsers_();
+    const parents = {}, names = {};
+    users.forEach(function (u) {
+      names[u.UserId] = u.Name;
+      if (u.Role === 'parent' && isActive_(u)) parents[u.UserId] = true;
+    });
+    const to = subs.filter(function (s) { return parents[s.userId]; });
+    if (!to.length) return;
+    list.forEach(function (q) {
+      sendPush_(to, { title: (names[q.childId] || '子供') + 'から申請が届きました', body: q.what, tag: newId_() });
+    });
+  } catch (e) { console.error('通知を送れませんでした: ' + e); }
+}
+
+function pushSubs_() {
+  const all = props_().getProperties();
+  return Object.keys(all).filter(function (k) { return k.indexOf(PUSH_PREFIX) === 0; }).map(function (k) {
+    try { return Object.assign(JSON.parse(all[k]), { key: k }); } catch (e) { return null; }
+  }).filter(Boolean);
+}
+function pushKeyOf_(endpoint) { return PUSH_PREFIX + b64u_(sha256_(strBytes_(endpoint))).substring(0, 24); }
+
+/** 宛先は、ブラウザ各社の通知サーバーだけ（ほかのURLへ送らせない） */
+function isPushEndpoint_(url) {
+  const m = /^https:\/\/([a-z0-9.-]+)\/[\x21-\x7e]+$/i.exec(url);
+  return !!m && url.length < 1500 &&
+    /^(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*notify\.windows\.com)$/i.test(m[1]);
+}
+
+/** 通知をオンにする前に、署名の公開鍵を渡す（なければ鍵を作る） */
+function apiPushKey_(ctx) {
+  requireUser_(ctx.token, 'parent');
+  return { key: vapid_().pub };
+}
+function apiPushOn_(ctx) {
+  const me = requireUser_(ctx.token, 'parent');
+  const s = ctx.args.sub || {}, k = s.keys || {};
+  const endpoint = String(s.endpoint || '');
+  let ok = isPushEndpoint_(endpoint);
+  try {
+    const p = unb64u_(k.p256dh);
+    ok = ok && p.length === 65 && unb64u_(k.auth).length === 16 && onCurve_(pointOf_(p));
+  } catch (e) { ok = false; }
+  if (!ok) throw new Error('このブラウザの通知には対応していません。');
+  // 同じ端末・同じ宛先なら上書き。1人の端末が増えすぎたら古いものから外す
+  const key = pushKeyOf_(endpoint);
+  const mine = pushSubs_().filter(function (x) { return x.userId === me.UserId && x.key !== key; }).sort(function (a, b) { return b.at - a.at; });
+  mine.slice(PUSH_MAX_PER_USER - 1).forEach(function (x) { props_().deleteProperty(x.key); });
+  props_().setProperty(key, JSON.stringify({ userId: me.UserId, endpoint: endpoint, p256dh: String(k.p256dh), auth: String(k.auth), at: Date.now() }));
+  return { message: '通知をオンにしました。' };
+}
+function apiPushOff_(ctx) {
+  const me = requireUser_(ctx.token, 'parent');
+  const key = pushKeyOf_(String(ctx.args.endpoint || ''));
+  const hit = pushSubs_().filter(function (x) { return x.key === key && x.userId === me.UserId; })[0];
+  if (hit) props_().deleteProperty(key);
+  return { message: '通知をオフにしました。' };
+}
+/** この端末だけに、ためしに1件送る */
+function apiPushTest_(ctx) {
+  const me = requireUser_(ctx.token, 'parent');
+  const key = pushKeyOf_(String(ctx.args.endpoint || ''));
+  const to = pushSubs_().filter(function (x) { return x.key === key && x.userId === me.UserId; });
+  if (!to.length) throw new Error('この端末の登録が見つかりません。通知をオンにし直してください。');
+  const code = sendPush_(to, { title: 'テスト通知', body: '子供が申請すると、このように届きます。', tag: 'test' })[0];
+  if (code < 200 || code >= 300) throw new Error('通知を送れませんでした（' + code + '）。オフにしてから、もう一度オンにしてください。');
+  return { message: 'テスト通知を送りました。' };
+}
+
+/** 送る。戻り値は宛先ごとの結果コード。無効になった宛先（404・410）は消す */
+function sendPush_(subs, msg) {
+  const v = vapid_();
+  const body = JSON.stringify(msg);
+  const res = UrlFetchApp.fetchAll(subs.map(function (s) {
+    return {
+      url: s.endpoint, method: 'post', contentType: 'application/octet-stream', muteHttpExceptions: true,
+      headers: { TTL: String(PUSH_TTL_S), Urgency: 'high', 'Content-Encoding': 'aes128gcm', Authorization: 'vapid t=' + pushJwt_(s.endpoint, v) + ', k=' + v.pub },
+      payload: signed_(encryptPush_(unb64u_(s.p256dh), unb64u_(s.auth), strBytes_(body)))
+    };
+  }));
+  return res.map(function (r, i) {
+    const code = r.getResponseCode();
+    if (code === 404 || code === 410) props_().deleteProperty(subs[i].key);
+    else if (code >= 300) console.error('通知の送信 ' + code + ': ' + String(r.getContentText()).substring(0, 200));
+    return code;
+  });
+}
+
+// ---------- 署名（VAPID） ----------
+
+function vapid_() {
+  const raw = props_().getProperty('PUSH_VAPID');
+  if (raw) return JSON.parse(raw);
+  const d = randScalar_();
+  const v = { priv: b64u_(numBytes_(d)), pub: b64u_(pointBytes_(mulPoint_(d, EC_G))) };
+  props_().setProperty('PUSH_VAPID', JSON.stringify(v));
+  return v;
+}
+function pushJwt_(endpoint, v) {
+  const aud = /^https:\/\/[^\/]+/.exec(endpoint)[0];
+  const cache = CacheService.getScriptCache();
+  const ck = 'pushjwt_' + v.pub.substring(0, 12) + '_' + aud;
+  const hit = cache.get(ck);
+  if (hit) return hit;
+  const enc = function (o) { return b64u_(strBytes_(JSON.stringify(o))); };
+  const head = enc({ typ: 'JWT', alg: 'ES256' }) + '.' +
+    enc({ aud: aud, exp: Math.floor(Date.now() / 1000) + PUSH_JWT_EXP_S, sub: frontendUrl_() });
+  const jwt = head + '.' + b64u_(ecSign_(bytesNum_(unb64u_(v.priv)), sha256_(strBytes_(head))));
+  cache.put(ck, jwt, 6 * 60 * 60); // 毎回作り直さない（Apple は1時間に1回より多い作り直しを禁止）
+  return jwt;
+}
+
+// ---------- 本文の暗号化（RFC 8291 / aes128gcm） ----------
+
+/** eph・salt は試験のときだけ渡す */
+function encryptPush_(uaPub, auth, plain, eph, salt) {
+  const d = eph || randScalar_();
+  const asPub = pointBytes_(mulPoint_(d, EC_G));
+  const secret = numBytes_(mulPoint_(d, pointOf_(uaPub))[0]);
+  salt = salt || randBytes_().slice(0, 16);
+  const ikm = hkdf_(auth, secret, strBytes_('WebPush: info\0').concat(uaPub, asPub), 32);
+  const cek = hkdf_(salt, ikm, strBytes_('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = hkdf_(salt, ikm, strBytes_('Content-Encoding: nonce\0'), 12);
+  return salt.concat([0, 0, 16, 0, 65], asPub, aesGcm_(cek, nonce, plain.concat([2])));
+}
+/** 32バイトまで（1ブロックで足りる長さだけ使う） */
+function hkdf_(salt, ikm, info, len) { return hmac_(hmac_(salt, ikm), info.concat([1])).slice(0, len); }
+
+function aesGcm_(key, nonce, plain) {
+  const w = aesKey_(key);
+  const block = function (n) { return aesBlock_(w, nonce.concat([n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255])); };
+  const out = [];
+  for (let i = 0; i < plain.length; i += 16) {
+    const ks = block(2 + i / 16);
+    for (let j = i; j < i + 16 && j < plain.length; j++) out.push(plain[j] ^ ks[j - i]);
+  }
+  // GHASH（追加データなし）
+  const h = bytesNum_(aesBlock_(w, new Array(16).fill(0)));
+  const R = 0xe1n << 120n;
+  const mulH = function (x) {
+    let z = 0n, v = h;
+    for (let i = 127n; i >= 0n; i--) {
+      if ((x >> i) & 1n) z ^= v;
+      v = v & 1n ? (v >> 1n) ^ R : v >> 1n;
+    }
+    return z;
+  };
+  let y = 0n;
+  for (let i = 0; i < out.length; i += 16) {
+    const b = out.slice(i, i + 16);
+    while (b.length < 16) b.push(0);
+    y = mulH(y ^ bytesNum_(b));
+  }
+  y = mulH(y ^ BigInt(out.length * 8));
+  return out.concat(numBytes_(y ^ bytesNum_(block(1)), 16));
+}
+const AES_SBOX = (function () {
+  const s = [];
+  let p = 1, q = 1;
+  do {
+    p = (p ^ (p << 1) ^ (p & 128 ? 0x11b : 0)) & 255;
+    q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 255;
+    if (q & 128) q ^= 9;
+    s[p] = (q ^ (q << 1 | q >> 7) ^ (q << 2 | q >> 6) ^ (q << 3 | q >> 5) ^ (q << 4 | q >> 4) ^ 0x63) & 255;
+  } while (p !== 1);
+  s[0] = 0x63;
+  return s;
+})();
+function xtime_(a) { return (a << 1 ^ (a & 128 ? 0x1b : 0)) & 255; }
+function aesKey_(key) {
+  const w = key.slice();
+  let rc = 1;
+  for (let i = 16; i < 176; i += 4) {
+    let t = w.slice(i - 4, i);
+    if (i % 16 === 0) { t = [AES_SBOX[t[1]] ^ rc, AES_SBOX[t[2]], AES_SBOX[t[3]], AES_SBOX[t[0]]]; rc = xtime_(rc); }
+    for (let j = 0; j < 4; j++) w.push(w[i - 16 + j] ^ t[j]);
+  }
+  return w;
+}
+function aesBlock_(w, input) {
+  let s = input.map(function (b, i) { return b ^ w[i]; });
+  for (let r = 1; r <= 10; r++) {
+    const t = s.map(function (_, i) { return AES_SBOX[s[(i + 4 * (i % 4)) % 16]]; });
+    if (r < 10) {
+      for (let c = 0; c < 16; c += 4) {
+        const a = t.slice(c, c + 4), x = a[0] ^ a[1] ^ a[2] ^ a[3];
+        for (let j = 0; j < 4; j++) t[c + j] = a[j] ^ x ^ xtime_(a[j] ^ a[(j + 1) % 4]);
+      }
+    }
+    s = t.map(function (b, i) { return b ^ w[r * 16 + i]; });
+  }
+  return s;
+}
+
+// ---------- 楕円曲線 P-256（点は [x, y]、計算中は [X, Y, Z]） ----------
+
+const EC_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+const EC_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+const EC_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+const EC_G = [0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n,
+  0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n];
+function mod_(a, m) { const r = a % m; return r < 0n ? r + m : r; }
+function inv_(a, m) {
+  let r0 = m, r1 = mod_(a, m), t0 = 0n, t1 = 1n;
+  while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [t0, t1] = [t1, t0 - q * t1]; }
+  return mod_(t0, m);
+}
+function onCurve_(p) {
+  return p[0] < EC_P && p[1] < EC_P && mod_(p[1] * p[1] - p[0] * p[0] * p[0] + 3n * p[0] - EC_B, EC_P) === 0n;
+}
+function dblPoint_(a) {
+  const X = a[0], Y = a[1], Z = a[2];
+  if (!Z || !Y) return [1n, 1n, 0n];
+  const d = Z * Z % EC_P, g = Y * Y % EC_P, b = X * g % EC_P;
+  const al = 3n * mod_(X - d, EC_P) * (X + d) % EC_P;
+  const X3 = mod_(al * al - 8n * b, EC_P);
+  return [X3, mod_(al * (4n * b - X3) - 8n * g * g, EC_P), 2n * Y * Z % EC_P];
+}
+/** a（計算中の形）＋ b（[x, y]） */
+function addPoint_(a, b) {
+  if (!a[2]) return [b[0], b[1], 1n];
+  const zz = a[2] * a[2] % EC_P;
+  const h = mod_(b[0] * zz - a[0], EC_P), r = mod_(b[1] * zz * a[2] - a[1], EC_P);
+  if (!h) return r ? [1n, 1n, 0n] : dblPoint_(a);
+  const hh = h * h % EC_P, hhh = h * hh % EC_P, v = a[0] * hh % EC_P;
+  const X3 = mod_(r * r - hhh - 2n * v, EC_P);
+  return [X3, mod_(r * (v - X3) - a[1] * hhh, EC_P), a[2] * h % EC_P];
+}
+function mulPoint_(k, p) {
+  let q = [1n, 1n, 0n];
+  for (let i = 255n; i >= 0n; i--) { q = dblPoint_(q); if ((k >> i) & 1n) q = addPoint_(q, p); }
+  const zi = inv_(q[2], EC_P), z2 = zi * zi % EC_P;
+  return [q[0] * z2 % EC_P, q[1] * z2 * zi % EC_P];
+}
+function ecSign_(d, hash) {
+  const z = bytesNum_(hash);
+  for (;;) {
+    const k = randScalar_();
+    const r = mod_(mulPoint_(k, EC_G)[0], EC_N);
+    const s = r && inv_(k, EC_N) * (z + r * d) % EC_N;
+    if (r && s) return numBytes_(r).concat(numBytes_(s));
+  }
+}
+function pointBytes_(p) { return [4].concat(numBytes_(p[0]), numBytes_(p[1])); }
+function pointOf_(b) {
+  if (b.length !== 65 || b[0] !== 4) throw new Error('鍵の形式がちがいます。');
+  return [bytesNum_(b.slice(1, 33)), bytesNum_(b.slice(33))];
+}
+
+// ---------- バイト列（0〜255 の配列）の小物 ----------
+
+function bytesNum_(b) { return BigInt('0x' + (b.map(function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('') || '0')); }
+function numBytes_(n, len) {
+  const h = n.toString(16).padStart((len || 32) * 2, '0');
+  return h.match(/../g).map(function (x) { return parseInt(x, 16); });
+}
+/** Apps Script のバイト列は -128〜127 */
+function signed_(b) { return b.map(function (x) { return x > 127 ? x - 256 : x; }); }
+function unsigned_(b) { return Array.prototype.map.call(b, function (x) { return x & 255; }); }
+function strBytes_(s) { return unsigned_(Utilities.newBlob(s).getBytes()); }
+function b64u_(b) { return Utilities.base64EncodeWebSafe(signed_(b)).replace(/=+$/, ''); }
+function unb64u_(s) { s = String(s).replace(/=+$/, ''); return unsigned_(Utilities.base64DecodeWebSafe(s + '==='.slice((s.length + 3) % 4))); }
+function sha256_(b) { return unsigned_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, signed_(b))); }
+function hmac_(key, b) { return unsigned_(Utilities.computeHmacSha256Signature(signed_(b), signed_(key))); }
+/** 乱数32バイト（getUuid は暗号用の乱数で作られる。3つ分をまとめて混ぜる） */
+function randBytes_() { return sha256_(strBytes_(newId_() + newId_() + newId_())); }
+function randScalar_() { return bytesNum_(randBytes_()) % (EC_N - 1n) + 1n; }
 
 // ===================== 設定 =====================
 

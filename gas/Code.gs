@@ -43,7 +43,7 @@
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.9.0';
+const SERVER_VERSION = '3.9.2';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -1921,7 +1921,7 @@ function apiSetPointName_(ctx) {
 // 権利は保存せず、お手伝いと使用の記録から毎回数える（却下・取消すれば自動でへる。失敗・時間切れなら自動でもどる）
 
 const WIFI_WAIT_MS = 75 * 1000;      // 取りに来なければ時間切れ
-const WIFI_FLAG = 'wifi_waiting';     // 「押された」の印（シートを毎秒読まないため、キャッシュに置く）
+const WIFI_FLAG = 'wifi_waiting';     // 「押された」の印。中身は渡す操作そのもの（待っている処理からは、途中で足されたシートの行が見えないことがあるため）
 const WIFI_RUN_MS = 3 * 60 * 1000;   // 取りに来たのに結果が届かなければ失敗とみなす（あとで届けば done に直る）
 
 function wifiSettings_() {
@@ -2007,7 +2007,8 @@ function addWifi_(me, o) {
   const id = newId_();
   const now = new Date();
   appendRow_(SHEET_WIFI, Object.assign({ Id: id, Timestamp: now, UpdatedAt: now, Status: 'waiting', RequestedBy: me.Name, RequestedById: me.UserId }, o));
-  CacheService.getScriptCache().put(WIFI_FLAG, '1', 300);
+  SpreadsheetApp.flush();
+  CacheService.getScriptCache().put(WIFI_FLAG, JSON.stringify({ id: id, kind: o.Kind, minutes: Number(o.Minutes) || 0 }), Math.floor(WIFI_WAIT_MS / 1000));
   return { id: id };
 }
 
@@ -2063,12 +2064,24 @@ function apiBridgeWait_(ctx) {
   let job = takeWifi_();
   while (!job && Date.now() < end) {
     Utilities.sleep(1000);
-    if (!cache.get(WIFI_FLAG)) continue;
-    job = takeWifi_();
-    if (!job) cache.remove(WIFI_FLAG); // 印だけ残っていた
+    if (cache.get(WIFI_FLAG)) job = takeFlag_();
   }
   // キャッシュの印は消えることがあるので、最後にもう一度シートを見る
   return job || (end > Date.now() - 2000 ? takeWifi_() : null);
+}
+/** 印の中身をそのまま渡す。シートの行が見えれば running にする（見えなくても、結果が届けば done になる） */
+function takeFlag_() {
+  return withLock_(function () {
+    const cache = CacheService.getScriptCache();
+    const flag = cache.get(WIFI_FLAG);
+    if (!flag) return null;
+    cache.remove(WIFI_FLAG);
+    const job = JSON.parse(flag);
+    invalidate_(SHEET_WIFI);
+    const r = wifiRows_().filter(function (x) { return String(x.Id) === job.id; })[0];
+    if (r && r.Status === 'waiting') updateRow_(SHEET_WIFI, r._row, { Status: 'running', UpdatedAt: new Date() });
+    return job;
+  });
 }
 /**
  * 次の1つを running にして返す。ホームアシスタントは1つずつ順番に行うので、聞きに来たときに running が
@@ -2079,6 +2092,7 @@ function takeWifi_() {
     invalidate_(SHEET_WIFI);
     const r = wifiRows_().filter(function (x) { const s = wifiStatusOf_(x); return s === 'waiting' || s === 'running'; })[0];
     if (!r) return null;
+    CacheService.getScriptCache().remove(WIFI_FLAG);
     if (r.Status === 'waiting') updateRow_(SHEET_WIFI, r._row, { Status: 'running', UpdatedAt: new Date() });
     return { id: String(r.Id), kind: String(r.Kind), minutes: Number(r.Minutes) || 0 };
   });

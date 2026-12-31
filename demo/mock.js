@@ -53,7 +53,7 @@
   const cache = {};
   const jst = (d) => new Date(new Date(d).getTime() + 9 * 3600e3);
   const G = {
-    SpreadsheetApp: { getActiveSpreadsheet: () => ss, getUi: () => ({ alert() {} }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ss, getUi: () => ({ alert() {} }), flush() {} },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); },
       deleteProperty: (k) => { delete props[k]; }, getProperties: () => Object.assign({}, props)

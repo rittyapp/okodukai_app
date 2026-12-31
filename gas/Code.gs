@@ -29,7 +29,7 @@
  *   WIFI_KEY            … ホームアシスタントとの合言葉。設定タブの「接続コードを作る」で作る（人に見せない）
  *   WIFI_STATE          … ホームアシスタントから最後に届いたWi-Fiの状態 {on, until, by, at}
  *   PUSH_VAPID          … 申請の通知を送るための鍵。最初に通知をオンにしたときに自動で作る（人に見せない。消すと全端末でオンにし直し）
- *   PUSH_DEV_<…>        … 通知を受け取る親の端末。自動で作成・削除される（手で触らない）
+ *   PUSH_DEV_<…>        … 通知を受け取る端末。自動で作成・削除される（手で触らない）
  *   CONFIRMED_<子供ID>  … v3.3 の確定開きの結果（v3.3 までの記録を読むためだけに使う）
  *   sess_<token>        … ログインセッション。自動で作成・削除される（手で触らない）。
  *
@@ -45,7 +45,7 @@
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.12.0';
+const SERVER_VERSION = '3.13.0';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -1600,6 +1600,7 @@ function apiApprove_(ctx) {
   // ずかんのくじ（子供の分と、承認した親の分）。一度引いた記録は引き直さない
   Object.assign(patch, rollOnApprove_(Object.assign({}, r, patch)));
   updateRow_(SHEET_LEDGER, r._row, patch);
+  queueDecisionPush_(r, true, requestText_(r), patch.Thanks || (r.Type === 'chore' ? r.Thanks : ''));
   return Object.assign({ message: r.Status === 'rejected' ? '再承認しました。' : '承認しました。' }, parentResult_(Object.assign({}, r, patch), me));
 }
 
@@ -1616,6 +1617,7 @@ function apiReject_(ctx) {
   });
   // ずかんの落下物はその記録に残る（却下中は数えない）。確定開きで出ていたら、確定開きを待っている状態にもどす
   rearmOnReject_(r);
+  queueDecisionPush_(r, false, requestText_(r), ctx.args.reason);
   return { message: '却下しました。' };
 }
 
@@ -1882,6 +1884,9 @@ function apiPointDecide_(ctx) {
     throw new Error('不明な操作です。');
   }
   updateRow_(SHEET_POINTS, r._row, patch);
+  if (op === 'approve' || op === 'reject') {
+    queueDecisionPush_(r, op === 'approve', pointName_() + '：' + (r.Name || 'つかう') + '（' + (r.Amount > 0 ? '+' : '') + r.Amount + '）');
+  }
   return { message: { cancel: '取り消しました。', approve: '承認しました。', reject: '却下しました。', hide: '非表示にしました。' }[op] };
 }
 
@@ -2163,10 +2168,10 @@ function apiBridgeState_(ctx) {
   return { message: 'ok' };
 }
 
-// ===================== 申請の通知（Web Push。v3.12） =====================
-// 子供の申請が来たら、通知をオンにした親の端末へ知らせる。
+// ===================== 申請の通知（Web Push。v3.12、子供への通知は v3.13） =====================
+// 子供の申請が来たら親の端末へ、親が承認・却下したら申請した子供の端末へ知らせる（通知をオンにした端末だけ）。
 // 外部サービスの登録はいらない：ブラウザ標準の Web Push（RFC 8030 / 8291 / 8292）を、このスクリプトから直接送る。
-//   端末の宛先 … スクリプトプロパティ PUSH_<宛先のハッシュ> = {userId, endpoint, p256dh, auth, at}
+//   端末の宛先 … スクリプトプロパティ PUSH_<宛先のハッシュ> = {users: [ユーザーID], endpoint, p256dh, auth, at}（兄弟や親子で同じ端末を使えるよう、1台に何人でも）
 //   署名の鍵   … スクリプトプロパティ PUSH_VAPID。最初の1台が通知をオンにしたときに自動で作る（人に見せない）
 // 送るのは書き込みが終わってロックを外した後。通知に失敗しても、申請そのものは必ず成功する。
 
@@ -2179,9 +2184,14 @@ const PUSH_JWT_EXP_S = 12 * 60 * 60;   // 署名の有効期間（決まりで24
 const PUSH_MAX_PER_USER = 10;
 const PUSH_QUEUE_ = [];                // 1回のリクエスト内だけ使う
 
-/** 申請を1件、通知の列に入れる（送るのは doPost の最後） */
+/** 親への通知を1件、列に入れる（送るのは doPost の最後） */
 function queueRequestPush_(childId, what) {
-  PUSH_QUEUE_.push({ childId: String(childId), what: what });
+  PUSH_QUEUE_.push({ childId: String(childId), body: what });
+}
+/** 親が決めたことを、申請した子供へ。親が代わりに記録したものは知らせない。決め直したら前の通知と置きかわる */
+function queueDecisionPush_(r, ok, what, word) {
+  if (!r.ChildId || String(r.RequestedById) !== String(r.ChildId)) return;
+  PUSH_QUEUE_.push({ childId: String(r.ChildId), decided: true, ok: ok, tag: String(r.Id), body: what + (word ? '\n' + String(word).substring(0, 100) : '') });
 }
 function requestText_(r) {
   if (r.Type === 'unlock_request') return 'お手伝いの追加（上限をこえてやりたい）';
@@ -2195,16 +2205,20 @@ function flushPush_() {
   try {
     const subs = pushSubs_();
     if (!subs.length) return;
-    const users = allUsers_();
-    const parents = {}, names = {};
-    users.forEach(function (u) {
+    const active = {}, names = {};
+    allUsers_().forEach(function (u) {
       names[u.UserId] = u.Name;
-      if (u.Role === 'parent' && isActive_(u)) parents[u.UserId] = true;
+      if (isActive_(u)) active[u.UserId] = u.Role;
     });
-    const to = subs.filter(function (s) { return parents[s.userId]; });
-    if (!to.length) return;
     list.forEach(function (q) {
-      sendPush_(to, { title: (names[q.childId] || '子供') + 'から申請が届きました', body: q.what, tag: newId_() });
+      const to = subs.filter(function (s) {
+        return s.users.some(function (id) { return q.decided ? id === q.childId && active[id] : active[id] === 'parent'; });
+      });
+      const name = names[q.childId] || '子供';
+      if (to.length) sendPush_(to, {
+        title: !q.decided ? name + 'から申請が届きました' : name + '、' + (q.ok ? '承認されたよ！' : '却下になったよ'),
+        body: q.body, tag: q.tag || newId_()
+      });
     });
   } catch (e) { console.error('通知を送れませんでした: ' + e); }
 }
@@ -2212,8 +2226,23 @@ function flushPush_() {
 function pushSubs_() {
   const all = props_().getProperties();
   return Object.keys(all).filter(function (k) { return k.indexOf(PUSH_PREFIX) === 0; }).map(function (k) {
-    try { return Object.assign(JSON.parse(all[k]), { key: k }); } catch (e) { return null; }
+    try {
+      const s = JSON.parse(all[k]);
+      return Object.assign(s, { key: k, users: s.users || [s.userId] }); // v3.12 は1台に1人だった
+    } catch (e) { return null; }
   }).filter(Boolean);
+}
+function findPushSub_(endpoint, userId) {
+  const key = pushKeyOf_(String(endpoint || ''));
+  return pushSubs_().filter(function (s) { return s.key === key && (!userId || s.users.indexOf(userId) >= 0); })[0] || null;
+}
+/** その端末を使う人から1人外す。だれもいなくなったら消す */
+function dropPushUser_(s, userId) {
+  const users = s.users.filter(function (id) { return id !== userId; });
+  if (users.length) savePushSub_(s, users); else props_().deleteProperty(s.key);
+}
+function savePushSub_(s, users) {
+  props_().setProperty(pushKeyOf_(s.endpoint), JSON.stringify({ users: users, endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth, at: s.at }));
 }
 function pushKeyOf_(endpoint) { return PUSH_PREFIX + b64u_(sha256_(strBytes_(endpoint))).substring(0, 24); }
 
@@ -2226,11 +2255,12 @@ function isPushEndpoint_(url) {
 
 /** 通知をオンにする前に、署名の公開鍵を渡す（なければ鍵を作る） */
 function apiPushKey_(ctx) {
-  requireUser_(ctx.token, 'parent');
+  requireUser_(ctx.token);
   return { key: vapid_().pub };
 }
+/** args.old … 同じ端末の前の宛先（端末の都合で変わったとき、いっしょに使う人ごと引き継ぐ） */
 function apiPushOn_(ctx) {
-  const me = requireUser_(ctx.token, 'parent');
+  const me = requireUser_(ctx.token);
   const s = ctx.args.sub || {}, k = s.keys || {};
   const endpoint = String(s.endpoint || '');
   let ok = isPushEndpoint_(endpoint);
@@ -2239,27 +2269,32 @@ function apiPushOn_(ctx) {
     ok = ok && p.length === 65 && unb64u_(k.auth).length === 16 && onCurve_(pointOf_(p));
   } catch (e) { ok = false; }
   if (!ok) throw new Error('このブラウザの通知には対応していません。');
-  // 同じ端末・同じ宛先なら上書き。1人の端末が増えすぎたら古いものから外す
-  const key = pushKeyOf_(endpoint);
-  const mine = pushSubs_().filter(function (x) { return x.userId === me.UserId && x.key !== key; }).sort(function (a, b) { return b.at - a.at; });
-  mine.slice(PUSH_MAX_PER_USER - 1).forEach(function (x) { props_().deleteProperty(x.key); });
-  props_().setProperty(key, JSON.stringify({ userId: me.UserId, endpoint: endpoint, p256dh: String(k.p256dh), auth: String(k.auth), at: Date.now() }));
+  let users = [me.UserId];
+  const join = function (prev) { if (prev) users = users.concat(prev.users.filter(function (id) { return users.indexOf(id) < 0; })); };
+  join(findPushSub_(endpoint));
+  const old = ctx.args.old && String(ctx.args.old) !== endpoint ? findPushSub_(ctx.args.old, me.UserId) : null;
+  if (old) { join(old); props_().deleteProperty(old.key); }
+  savePushSub_({ endpoint: endpoint, p256dh: String(k.p256dh), auth: String(k.auth), at: Date.now() }, users);
+  // 1人の端末が増えすぎたら、古いものから外す
+  pushSubs_().filter(function (x) { return x.users.indexOf(me.UserId) >= 0; }).sort(function (a, b) { return b.at - a.at; })
+    .slice(PUSH_MAX_PER_USER).forEach(function (x) { dropPushUser_(x, me.UserId); });
   return { message: '通知をオンにしました。' };
 }
 function apiPushOff_(ctx) {
-  const me = requireUser_(ctx.token, 'parent');
-  const key = pushKeyOf_(String(ctx.args.endpoint || ''));
-  const hit = pushSubs_().filter(function (x) { return x.key === key && x.userId === me.UserId; })[0];
-  if (hit) props_().deleteProperty(key);
+  const me = requireUser_(ctx.token);
+  const s = findPushSub_(ctx.args.endpoint, me.UserId);
+  if (s) dropPushUser_(s, me.UserId);
   return { message: '通知をオフにしました。' };
 }
 /** この端末だけに、ためしに1件送る */
 function apiPushTest_(ctx) {
-  const me = requireUser_(ctx.token, 'parent');
-  const key = pushKeyOf_(String(ctx.args.endpoint || ''));
-  const to = pushSubs_().filter(function (x) { return x.key === key && x.userId === me.UserId; });
-  if (!to.length) throw new Error('この端末の登録が見つかりません。通知をオンにし直してください。');
-  const code = sendPush_(to, { title: 'テスト通知', body: '子供が申請すると、このように届きます。', tag: 'test' })[0];
+  const me = requireUser_(ctx.token);
+  const s = findPushSub_(ctx.args.endpoint, me.UserId);
+  if (!s) throw new Error('この端末の登録が見つかりません。通知をオンにし直してください。');
+  const code = sendPush_([s], {
+    title: 'テスト通知', tag: 'test',
+    body: me.Role === 'parent' ? '子供が申請すると、このように届きます。' : 'おうちの人が承認すると、こんなふうに とどくよ。'
+  })[0];
   if (code < 200 || code >= 300) throw new Error('通知を送れませんでした（' + code + '）。オフにしてから、もう一度オンにしてください。');
   return { message: 'テスト通知を送りました。' };
 }

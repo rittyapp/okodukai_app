@@ -1040,34 +1040,32 @@ function renderWifi() {
   $('wifiCard').classList.toggle('hidden', !w || !onTab);
   if (!w) return;
   const until = w.state.on && w.state.until && new Date(w.state.until) > new Date() ? w.state.until : '';
+  const h = new Date().getHours();
+  const closed = h < w.from || h >= w.to;
   const btn = $('btnWifiUse');
   btn.classList.toggle('hidden', !!CHILD.asParent);
-  btn.disabled = !!WIFI_BUSY || !!until || w.rights < 1 || !w.paired;
+  btn.disabled = !!WIFI_BUSY || !!until || closed || w.rights < 1 || !w.paired;
   btn.textContent = WIFI_BUSY ? 'Wi-Fiをオンにしています…' : '▶ Youtubeを見る';
   $('wifiTickets').textContent = '🎫'.repeat(w.rights) + '・'.repeat(Math.max(0, w.max - w.rights)) + ' あと' + w.rights + '回';
   $('wifiNote').textContent = WIFI_BUSY ? '10秒くらいまってね' : until ? 'いま つかえるよ（' + wifiHm(until) + 'まで）'
     : !w.paired ? 'まだ準備中だよ'
+      : closed ? '見られるのは ' + w.from + '時から ' + w.to + '時までだよ'
       : w.rights < 1 ? (w.needApprove ? 'お手伝いをして、承認してもらうと1回見られるよ' : 'お手伝いを1回すると、1回見られるよ')
         : '1回 ' + w.minutes + '分';
 }
 
-/** 送ったあと、ホームアシスタントを呼んで結果を待つ。切り替え中はWi-Fiが切れることがあるので、通信の失敗は無視して聞き直す */
-async function runWifi(cmd) {
-  // 呼び鈴。中身のない合図だけを送る（名前や内容は送らない）
-  const ring = () => fetch('https://ntfy.sh/' + encodeURIComponent(cmd.bell), { method: 'POST', body: '1', mode: 'no-cors' }).catch(() => {});
-  ring();
+/** 結果を待つ。切り替え中はWi-Fiが切れることがあるので、通信の失敗は無視して聞き直す */
+async function waitWifi(id) {
   const start = Date.now();
-  let rung = 1;
-  while (Date.now() - start < 75000) {
+  while (Date.now() - start < 100000) {
     await new Promise((r) => setTimeout(r, 1500));
     let s;
-    try { s = await api('wifiStatus', { id: cmd.id }); } catch (e) {
+    try { s = await api('wifiStatus', { id }); } catch (e) {
       if (/ログイン/.test(e.message)) throw e;
       continue;
     }
     if (s.status === 'done') return s;
     if (s.status === 'failed') throw new Error(s.note || '家のWi-Fiの係（ホームアシスタント）から返事がありませんでした。');
-    if (s.status === 'waiting' && Date.now() - start > rung * 8000) { rung++; ring(); }
   }
   throw new Error('結果を確かめられませんでした。Wi-Fiにつながるか見てみてね。');
 }
@@ -1079,7 +1077,7 @@ async function useWifi() {
   WIFI_BUSY = true;
   renderWifi();
   try {
-    const s = await runWifi(await api('wifiUse', {}, uuid()));
+    const s = await waitWifi((await api('wifiUse', {}, uuid())).id);
     toast(s.until ? 'Wi-Fiがオンになったよ！（' + wifiHm(s.until) + 'まで）' : 'Wi-Fiがオンになったよ！');
     confetti(24);
   } catch (e) { fail(e); }
@@ -1105,7 +1103,7 @@ async function forceWifi(on) {
   ['btnWifiOn', 'btnWifiOff'].forEach((id) => { $(id).disabled = true; });
   $('wifiParentNote').textContent = '切り替えています…（10秒くらい）';
   try {
-    await runWifi(await api('wifiForce', { on }, uuid()));
+    await waitWifi((await api('wifiForce', { on }, uuid())).id);
     toast(on ? 'オンにしました。' : 'オフにしました。');
   } catch (e) { fail(e); }
   WIFI_BUSY = false;
@@ -1117,7 +1115,7 @@ async function pairWifi() {
   if (!(await dialog('接続コードを作る', '<p>ホームアシスタントに貼り付けるコードを作ります。前に作ったコードは使えなくなります。</p>', '作る'))) return;
   try {
     const r = await api('wifiPair', {}, uuid());
-    const code = btoa(JSON.stringify({ u: API_URL, k: r.key, t: r.topic }));
+    const code = btoa(JSON.stringify({ u: API_URL, k: r.key }));
     await dialog('接続コード', '<p>全部コピーして、ホームアシスタントの「設定 → デバイスとサービス → Kids Wi-Fi → 歯車」に貼り付けてください。<b>人に見せたり、チャットに貼ったりしないでください。</b></p>' +
       '<textarea id="fWifiCode" readonly rows="5" style="width:100%" onclick="this.select()">' + esc(code) + '</textarea>', '閉じる', true);
     refreshSettings();
@@ -1978,6 +1976,8 @@ async function refreshSettings() {
       $('setWifiOn').checked = s.wifi.on;
       $('setWifiMinutes').value = s.wifi.minutes;
       $('setWifiMax').value = s.wifi.max;
+      $('setWifiFrom').value = s.wifi.from;
+      $('setWifiTo').value = s.wifi.to;
       $('setWifiApprove').checked = s.wifi.needApprove;
       $('wifiPairNote').textContent = s.wifi.paired ? '接続コードは作成ずみです。作り直すと、前のコードは使えなくなります。' : 'まだ接続コードがありません。';
     }
@@ -2058,7 +2058,7 @@ async function saveSettings() {
       historyLimit: $('setHistoryLimit').value,
       interest: { on: $('setIntOn').checked, rate: $('setIntRate').value },
       wifi: $('setWifiBox').classList.contains('hidden') ? undefined
-        : { on: $('setWifiOn').checked, minutes: $('setWifiMinutes').value, max: $('setWifiMax').value, needApprove: $('setWifiApprove').checked }
+        : { on: $('setWifiOn').checked, minutes: $('setWifiMinutes').value, max: $('setWifiMax').value, from: $('setWifiFrom').value, to: $('setWifiTo').value, needApprove: $('setWifiApprove').checked }
     }, uuid());
     toast(r.message);
     refreshSettings();

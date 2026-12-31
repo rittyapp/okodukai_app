@@ -62,6 +62,7 @@
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     Session: { getScriptTimeZone: () => 'Asia/Tokyo', getEffectiveUser: () => ({ getEmail: () => 'papa@example.com' }) },
     Utilities: {
+      sleep() {},
       getUuid: () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()),
       formatDate: (d, tz, f) => {
         const t = jst(d);
@@ -135,7 +136,6 @@
     // 「Youtubeを見る」：お試しでは、ホームアシスタントのふりをする（下の fetch）
     props.WIFI_ENABLED = 'true';
     props.WIFI_KEY = 'demo';
-    props.WIFI_TOPIC = 'demo';
     props.WIFI_START = new Date(dayStr(0) + 'T00:00:00+09:00').toISOString();
     // りそく：先月から月1%（先月分を「うけとる」ところから試せる）
     props.INTEREST_YEN_RATE = '1';
@@ -151,17 +151,16 @@
     seed(S);
     const bridge = (action, args) => JSON.parse(S.doPost({ postData: { contents: JSON.stringify({ action, args: Object.assign({ key: 'demo' }, args) }) } }).s).data;
     window.fetch = async (url, init) => {
-      if (String(url).startsWith('https://ntfy.sh/')) { // 呼び鈴 → 3秒後に切り替わったことにする
-        setTimeout(() => {
-          Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
-          const c = bridge('bridgeNext');
-          if (c) setTimeout(() => bridge('bridgeDone', { id: c.id, ok: true, on: c.kind !== 'off', until: new Date(Date.now() + (c.minutes || 60) * 60000).toISOString() }), 3000);
-        }, 300);
-        return {};
-      }
       await new Promise((r) => setTimeout(r, 350)); // 実物に近い待ち時間
       Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
       const out = S.doPost({ postData: { contents: init.body } });
+      if (/"action":"wifi(Use|Force)"/.test(init.body) && !window.OKD_NO_BRIDGE) { // 3秒後に切り替わったことにする
+        setTimeout(() => {
+          Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
+          const c = bridge('bridgeWait');
+          if (c) bridge('bridgeDone', { id: c.id, ok: true, on: c.kind !== 'off', until: new Date(Date.now() + (c.minutes || 60) * 60000).toISOString() });
+        }, 3000);
+      }
       return { text: async () => out.s };
     };
     window.OKD_DEMO = {

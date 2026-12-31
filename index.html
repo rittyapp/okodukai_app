@@ -363,6 +363,11 @@
         <input type="number" id="setWifiMinutes" inputmode="numeric" min="5" max="240">
         <label class="lbl" for="setWifiMax">ためられる回数（最大）</label>
         <input type="number" id="setWifiMax" inputmode="numeric" min="1" max="10">
+        <label class="lbl" for="setWifiFrom">子供が押せる時間（何時から）</label>
+        <input type="number" id="setWifiFrom" inputmode="numeric" min="0" max="23">
+        <label class="lbl" for="setWifiTo">子供が押せる時間（何時まで）</label>
+        <input type="number" id="setWifiTo" inputmode="numeric" min="1" max="24">
+        <div class="note">「20」なら、夜8時から子供は押せません。親の強制オン・強制オフは24時間使えます。</div>
         <label class="check"><input type="checkbox" id="setWifiApprove"> 親が承認してから1回にする</label>
         <div class="note">チェックなしなら、子供がお手伝いを送るとすぐ1回になります（却下すると、その分はへります）。ホームアシスタントの「Kids Wi-Fi」が必要です。</div>
         <button type="button" class="btn btn-sub" id="btnWifiPair">🔗 接続コードを作る</button>

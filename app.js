@@ -34,6 +34,7 @@ const $ = (id) => document.getElementById(id);
 
 // ===================== 小物 =====================
 
+let WIFI_BUSY = false; // 「Youtubeを見る」の結果待ち
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* 保存できなくても動く */ } }
 function ssGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
@@ -352,6 +353,7 @@ function bindStatic() {
   $('btnBackToParent').onclick = () => openParent('users');
   $('btnUsage').onclick = addUsage;
   $('btnAdjust').onclick = addAdjustment;
+  $('btnWifiUse').onclick = useWifi;
   $('btnPtEdit').onclick = () => { CHILD.ptEditing = !CHILD.ptEditing; if (CHILD.points) renderPointButtons(); };
   $('btnPtAdd').onclick = () => pointAdd(1);
   $('btnPtSub').onclick = () => pointAdd(-1);
@@ -374,6 +376,9 @@ function bindStatic() {
   $('btnOpenSheet').onclick = openSheet;
   $('btnSaveAppName').onclick = saveLook;
   $('btnSaveSettings').onclick = saveSettings;
+  $('btnWifiOn').onclick = () => forceWifi(true);
+  $('btnWifiOff').onclick = () => forceWifi(false);
+  $('btnWifiPair').onclick = pairWifi;
   $('btnRepair').onclick = repair;
 }
 
@@ -657,6 +662,7 @@ function openChild(childId, asParent) {
   $('childHistory').innerHTML = '<div class="note">よみこみ中…</div>';
   $('bonusConfirmBox').classList.add('hidden');
   $('allowanceBox').classList.add('hidden');
+  $('wifiCard').classList.add('hidden');
   $('bonusBanner').classList.add('hidden');
   $('limitBox').classList.add('hidden');
   $('childName').classList.toggle('clickable', !asParent);
@@ -695,6 +701,7 @@ function childTab(tab) {
   $('childPaneCal').classList.toggle('hidden', tab !== 'cal');
   $('childPaneZukan').classList.toggle('hidden', tab !== 'zukan');
   $('childPanePoint').classList.toggle('hidden', tab !== 'point');
+  renderWifi();
   if (tab === 'point' && CHILD) refreshPoints();
   if (tab === 'cal' && CHILD && CHILD.data) renderCalendar();
   if (tab === 'zukan') { $('zukanDot').classList.add('hidden'); if (CHILD && CHILD.data) renderRares(); }
@@ -715,6 +722,7 @@ function renderChild() {
   $('btnRequestUnlock').disabled = t.unlockPending;
   $('btnRequestUnlock').textContent = t.unlockPending ? 'おねがい中…（親の承認をまってね）' : '親に追加をおねがいする';
 
+  renderWifi();
   renderChores();
   renderHistory();
   renderSim();
@@ -1019,6 +1027,101 @@ async function renamePoint() {
   if (!ok) return;
   try { toast((await api('setPointName', { name: $('fPtName').value }, uuid())).message); } catch (e) { fail(e); }
   refreshPoints();
+}
+
+// ===================== 「Youtubeを見る」（お手伝い1回 → Wi-Fiを1回オン） =====================
+
+function wifiHm(iso) { const d = new Date(iso); return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); }
+
+/** 子供の画面のボタン。ざんだか・おてつだいのタブに出す（親が子の画面を見ているときは残りの回数だけ） */
+function renderWifi() {
+  const w = CHILD && CHILD.data && CHILD.data.wifi;
+  const onTab = !$('childPaneMoney').classList.contains('hidden') || !$('childPaneChore').classList.contains('hidden');
+  $('wifiCard').classList.toggle('hidden', !w || !onTab);
+  if (!w) return;
+  const until = w.state.on && w.state.until && new Date(w.state.until) > new Date() ? w.state.until : '';
+  const btn = $('btnWifiUse');
+  btn.classList.toggle('hidden', !!CHILD.asParent);
+  btn.disabled = !!WIFI_BUSY || !!until || w.rights < 1 || !w.paired;
+  btn.textContent = WIFI_BUSY ? 'Wi-Fiをオンにしています…' : '▶ Youtubeを見る';
+  $('wifiTickets').textContent = '🎫'.repeat(w.rights) + '・'.repeat(Math.max(0, w.max - w.rights)) + ' あと' + w.rights + '回';
+  $('wifiNote').textContent = WIFI_BUSY ? '10秒くらいまってね' : until ? 'いま つかえるよ（' + wifiHm(until) + 'まで）'
+    : !w.paired ? 'まだ準備中だよ'
+      : w.rights < 1 ? (w.needApprove ? 'お手伝いをして、承認してもらうと1回見られるよ' : 'お手伝いを1回すると、1回見られるよ')
+        : '1回 ' + w.minutes + '分';
+}
+
+/** 送ったあと、ホームアシスタントを呼んで結果を待つ。切り替え中はWi-Fiが切れることがあるので、通信の失敗は無視して聞き直す */
+async function runWifi(cmd) {
+  // 呼び鈴。中身のない合図だけを送る（名前や内容は送らない）
+  const ring = () => fetch('https://ntfy.sh/' + encodeURIComponent(cmd.bell), { method: 'POST', body: '1', mode: 'no-cors' }).catch(() => {});
+  ring();
+  const start = Date.now();
+  let rung = 1;
+  while (Date.now() - start < 75000) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let s;
+    try { s = await api('wifiStatus', { id: cmd.id }); } catch (e) {
+      if (/ログイン/.test(e.message)) throw e;
+      continue;
+    }
+    if (s.status === 'done') return s;
+    if (s.status === 'failed') throw new Error(s.note || '家のWi-Fiの係（ホームアシスタント）から返事がありませんでした。');
+    if (s.status === 'waiting' && Date.now() - start > rung * 8000) { rung++; ring(); }
+  }
+  throw new Error('結果を確かめられませんでした。Wi-Fiにつながるか見てみてね。');
+}
+
+async function useWifi() {
+  if (WIFI_BUSY || !CHILD || !CHILD.data || !CHILD.data.wifi) return;
+  const ok = await dialog('Youtubeを見る？', '<p style="font-size:18px;text-align:center"><b>1回</b>つかって <b>' + CHILD.data.wifi.minutes + '分</b> 見られるよ</p>', '見る');
+  if (!ok) return;
+  WIFI_BUSY = true;
+  renderWifi();
+  try {
+    const s = await runWifi(await api('wifiUse', {}, uuid()));
+    toast(s.until ? 'Wi-Fiがオンになったよ！（' + wifiHm(s.until) + 'まで）' : 'Wi-Fiがオンになったよ！');
+    confetti(24);
+  } catch (e) { fail(e); }
+  WIFI_BUSY = false;
+  if (CHILD) { renderWifi(); refreshChild(); }
+}
+
+function renderParentWifi(w) {
+  $('wifiParentCard').classList.toggle('hidden', !w);
+  if (!w) return;
+  const s = w.state;
+  const until = s.until ? '（' + wifiHm(s.until) + 'まで）' : '';
+  $('wifiParentNote').textContent = (!w.paired ? '接続コードがまだありません（設定タブ）。'
+    : !s.until ? '時間割どおり' : (s.on ? 'オン' : 'オフ') + until) +
+    (w.children.length ? ' ／ のこり：' + w.children.map((c) => c.name + ' ' + c.rights + '回').join('、') : '');
+  ['btnWifiOn', 'btnWifiOff'].forEach((id) => { $(id).disabled = !!WIFI_BUSY || !w.paired; });
+}
+
+async function forceWifi(on) {
+  if (WIFI_BUSY) return;
+  if (!(await dialog(on ? '強制オン' : '強制オフ', '<p>Youtube用のWi-Fiを' + (on ? 'オン' : 'オフ') + 'にします。次の時間割の切り替わりまで続きます。</p>', on ? 'オンにする' : 'オフにする'))) return;
+  WIFI_BUSY = true;
+  ['btnWifiOn', 'btnWifiOff'].forEach((id) => { $(id).disabled = true; });
+  $('wifiParentNote').textContent = '切り替えています…（10秒くらい）';
+  try {
+    await runWifi(await api('wifiForce', { on }, uuid()));
+    toast(on ? 'オンにしました。' : 'オフにしました。');
+  } catch (e) { fail(e); }
+  WIFI_BUSY = false;
+  if (!CHILD && ME) refreshPending();
+}
+
+/** 接続コード（接続先のURLと合言葉をまとめたもの）。ホームアシスタントに貼り付ける */
+async function pairWifi() {
+  if (!(await dialog('接続コードを作る', '<p>ホームアシスタントに貼り付けるコードを作ります。前に作ったコードは使えなくなります。</p>', '作る'))) return;
+  try {
+    const r = await api('wifiPair', {}, uuid());
+    const code = btoa(JSON.stringify({ u: API_URL, k: r.key, t: r.topic }));
+    await dialog('接続コード', '<p>全部コピーして、ホームアシスタントの「設定 → デバイスとサービス → Kids Wi-Fi → 歯車」に貼り付けてください。<b>人に見せたり、チャットに貼ったりしないでください。</b></p>' +
+      '<textarea id="fWifiCode" readonly rows="5" style="width:100%" onclick="this.select()">' + esc(code) + '</textarea>', '閉じる', true);
+    refreshSettings();
+  } catch (e) { fail(e); }
 }
 
 async function requestUnlock() {
@@ -1778,6 +1881,7 @@ function parentTab(tab) {
 async function refreshPending() {
   try {
     const d = await api('pending');
+    renderParentWifi(d.wifi);
     const pl = $('pendingList');
     // ポイントをつかう申請も同じ一覧に（「⭐ポイント名：」の印つき）。古い順
     const pts = (d.pointPending || []).map((r) => Object.assign({}, r, { name: '⭐' + (d.pointName || 'ポイント') + '：' + r.name }));
@@ -1868,6 +1972,15 @@ async function refreshSettings() {
     $('setHistoryLimit').value = s.historyLimit;
     $('setIntOn').checked = s.interest.rate > 0;
     $('setIntRate').value = s.interest.rate > 0 ? s.interest.rate : 1;
+    // 「Youtubeを見る」（サーバーが古いと s.wifi がないので、欄ごと出さない）
+    $('setWifiBox').classList.toggle('hidden', !s.wifi);
+    if (s.wifi) {
+      $('setWifiOn').checked = s.wifi.on;
+      $('setWifiMinutes').value = s.wifi.minutes;
+      $('setWifiMax').value = s.wifi.max;
+      $('setWifiApprove').checked = s.wifi.needApprove;
+      $('wifiPairNote').textContent = s.wifi.paired ? '接続コードは作成ずみです。作り直すと、前のコードは使えなくなります。' : 'まだ接続コードがありません。';
+    }
     const el = $('deviceList');
     // 全体ロック（端末を変えながらの総当たり対策）が働いているとき
     const globalHtml = s.globalLockUntil
@@ -1943,7 +2056,9 @@ async function saveSettings() {
       bonusStreak: $('setBonusStreak').checked,
       allowance: { enabled: $('setAlEnabled').checked, amount: $('setAlAmount').value, day: $('setAlDay').value, start: $('setAlStart').value },
       historyLimit: $('setHistoryLimit').value,
-      interest: { on: $('setIntOn').checked, rate: $('setIntRate').value }
+      interest: { on: $('setIntOn').checked, rate: $('setIntRate').value },
+      wifi: $('setWifiBox').classList.contains('hidden') ? undefined
+        : { on: $('setWifiOn').checked, minutes: $('setWifiMinutes').value, max: $('setWifiMax').value, needApprove: $('setWifiApprove').checked }
     }, uuid());
     toast(r.message);
     refreshSettings();

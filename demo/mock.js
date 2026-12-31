@@ -132,6 +132,11 @@
     // しょう：はじめたばかり。今日のゴミ捨ては しょう がやったので、あいりは押せない（家族で1日1回まで）
     add('uSho', dayStr(2), '17:00', 'chore', 'c04', '食器洗い', 'approved', 30, 'ありがとう！');
     add('uSho', dayStr(0), '17:00', 'chore', 'c01', 'ゴミ捨て', 'pending', 30);
+    // 「Youtubeを見る」：お試しでは、ホームアシスタントのふりをする（下の fetch）
+    props.WIFI_ENABLED = 'true';
+    props.WIFI_KEY = 'demo';
+    props.WIFI_TOPIC = 'demo';
+    props.WIFI_START = new Date(dayStr(0) + 'T00:00:00+09:00').toISOString();
     // りそく：先月から月1%（先月分を「うけとる」ところから試せる）
     props.INTEREST_YEN_RATE = '1';
     props.INTEREST_YEN_START = lm;
@@ -144,7 +149,16 @@
       code + '\nreturn { doPost: doPost, repairSheets_: repairSheets_, TABLE_CACHE_: TABLE_CACHE_, createSession_: createSession_, drawItems_: drawItems_ };');
     const S = factory.apply(null, Object.values(G));
     seed(S);
+    const bridge = (action, args) => JSON.parse(S.doPost({ postData: { contents: JSON.stringify({ action, args: Object.assign({ key: 'demo' }, args) }) } }).s).data;
     window.fetch = async (url, init) => {
+      if (String(url).startsWith('https://ntfy.sh/')) { // 呼び鈴 → 3秒後に切り替わったことにする
+        setTimeout(() => {
+          Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
+          const c = bridge('bridgeNext');
+          if (c) setTimeout(() => bridge('bridgeDone', { id: c.id, ok: true, on: c.kind !== 'off', until: new Date(Date.now() + (c.minutes || 60) * 60000).toISOString() }), 3000);
+        }, 300);
+        return {};
+      }
       await new Promise((r) => setTimeout(r, 350)); // 実物に近い待ち時間
       Object.keys(S.TABLE_CACHE_).forEach((k) => delete S.TABLE_CACHE_[k]);
       const out = S.doPost({ postData: { contents: init.body } });

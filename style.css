@@ -401,3 +401,11 @@ dialog h3 { margin: 0 0 8px; font-size: 17px; }
 
 .pt-date-label { font-size: 13px; color: var(--sub); margin: 2px 0 -4px; display: block; }
 #dlg input[type=date], #ptAddDate { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px; border: 1px solid #ddd; border-radius: 10px; background: #fff; }
+
+/* 「Youtubeを見る」（v3.9） */
+.wifi-card { background: #fff; border: 2px solid #ff8a80; border-radius: 16px; padding: 12px; margin: 0 0 14px; text-align: center; }
+.wifi-title { font-weight: bold; }
+.wifi-btn { background: #e53935; color: #fff; font-size: 18px; }
+.wifi-btn:disabled { background: #c9c9c9; }
+.wifi-tickets { font-weight: bold; margin-top: 6px; }
+.wifi-note { font-size: 13px; margin-top: 4px; }

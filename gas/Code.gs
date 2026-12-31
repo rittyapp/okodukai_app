@@ -25,6 +25,9 @@
  *   CONFIRM_ARMED_<ユーザーID> … v3.4 の確定開き（つぎの承認でレアが落ちる）。v3.5.3 で廃止（見つけたら消す）
  *   POINT_NAME          … ポイントの名前（家族で1つ。既定「ポイント」）。親が子の画面のポイントタブから変更する
  *   POINT_BUTTONS       … ポイントの申請ボタン [{id, name, amount}]（プラス＝もらう、マイナス＝つかう）。親だけ編集
+ *   WIFI_ENABLED / WIFI_MAX / WIFI_MINUTES / WIFI_NEED_APPROVE / WIFI_START … 「Youtubeを見る」（有効・ためられる回数・1回の分・承認後に権利にするか・数え始めた日時）。設定タブから変更
+ *   WIFI_KEY / WIFI_TOPIC … ホームアシスタントとの合言葉と、呼び鈴（ntfy.sh）の宛先。設定タブの「接続コードを作る」で作る（人に見せない）
+ *   WIFI_STATE          … ホームアシスタントから最後に届いたWi-Fiの状態 {on, until, at}
  *   CONFIRMED_<子供ID>  … v3.3 の確定開きの結果（v3.3 までの記録を読むためだけに使う）
  *   sess_<token>        … ログインセッション。自動で作成・削除される（手で触らない）。
  *
@@ -35,11 +38,12 @@
  *                    Thanks＝親が承認のときに送った「ありがとう」
  *   Points         … ポイントの記録（円の残高・ボーナス・ずかんとは別）。Type＝add（親が足した）/ use（つかった）/ earn（もらう申請）。
  *                    ポイント残高は Status=approved の Amount 合計＋申請中の use（申請した時点でへらしておく）。マイナスもあり
+ *   Wifi           … 「Youtubeを見る」と親の強制オン・オフの記録。Kind＝use / on / off、Status＝waiting / running / done / failed
  *   PinDeviceState … PIN入力の失敗回数・ロック状態（端末＝ブラウザ単位）。TotalFails＝これまでの失敗の合計、Hidden＝親が一覧から隠した
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.8.0';
+const SERVER_VERSION = '3.9.0';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -51,6 +55,7 @@ const SHEET_CHORES = 'ChoreMaster';
 const SHEET_LEDGER = 'Ledger';
 const SHEET_DEVICES = 'PinDeviceState';
 const SHEET_POINTS = 'Points';
+const SHEET_WIFI = 'Wifi';
 
 const HEADERS = {
   Users: ['UserId', 'Email', 'Name', 'Role', 'Active', 'Pin'],
@@ -64,7 +69,9 @@ const HEADERS = {
   PinDeviceState: ['DeviceId', 'FailCount', 'LockUntil', 'HardLocked', 'UpdatedAt', 'TotalFails', 'Hidden'],
   // ポイント（円とは別のしくみ）。Amount は add がプラス（親の訂正ならマイナスも可）、use はマイナス
   Points: ['Id', 'Timestamp', 'ChildId', 'Type', 'Name', 'Amount', 'Status', 'Memo',
-    'RequestedBy', 'RequestedById', 'ApprovedBy', 'ApprovedById', 'ApprovedAt', 'Hidden']
+    'RequestedBy', 'RequestedById', 'ApprovedBy', 'ApprovedById', 'ApprovedAt', 'Hidden'],
+  // 「Youtubeを見る」（v3.9）。ChildId は use のときだけ
+  Wifi: ['Id', 'Timestamp', 'ChildId', 'Kind', 'Status', 'Minutes', 'Until', 'Note', 'RequestedBy', 'RequestedById', 'UpdatedAt']
 };
 
 // [名前, 金額, 家族で1日○回まで]
@@ -155,7 +162,11 @@ const API = {
   receiveInterest: apiReceiveInterest_, useConfirm: apiUseConfirm_,
   points: apiPoints_, pointUse: apiPointUse_, pointDecide: apiPointDecide_, pointPress: apiPointPress_, pointEdit: apiPointEdit_,
   pointAdd: apiPointAdd_, setPointName: apiSetPointName_, savePointButton: apiSavePointButton_,
+  wifiUse: apiWifiUse_, wifiStatus: apiWifiStatus_,
+  // ホームアシスタントから（ログインではなく合言葉 WIFI_KEY で確かめる）
+  bridgeNext: apiBridgeNext_, bridgeDone: apiBridgeDone_,
   // 親のみ
+  wifiForce: apiWifiForce_, wifiPair: apiWifiPair_,
   zukan: apiZukan_,
   pending: apiPending_, approve: apiApprove_, reject: apiReject_, editEntry: apiEditEntry_,
   revertEntry: apiRevertEntry_, hideEntry: apiHideEntry_, addAdjustment: apiAddAdjustment_,
@@ -170,7 +181,8 @@ const WRITE_ACTIONS = {
   approve: 1, reject: 1, editEntry: 1, revertEntry: 1, hideEntry: 1, addAdjustment: 1, saveChore: 1,
   deleteChore: 1, upsertUser: 1, deactivateUser: 1, setAppName: 1, unlockDevice: 1, repair: 1,
   receiveAllowance: 1, changeMyPin: 1, saveSettings: 1, hideDevice: 1, receiveInterest: 1, useConfirm: 1,
-  pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1, pointPress: 1, savePointButton: 1, pointEdit: 1
+  pointUse: 1, pointDecide: 1, pointAdd: 1, setPointName: 1, pointPress: 1, savePointButton: 1, pointEdit: 1,
+  wifiUse: 1, wifiForce: 1, wifiPair: 1, bridgeNext: 1, bridgeDone: 1
 };
 
 function doPost(e) {
@@ -372,8 +384,8 @@ function repairSheets_() {
  */
 function setupStatus_() {
   const ss = ss_();
-  // Points（ポイント）は使い始めたときに自動で作るので、なくても「シートが壊れている」とは見なさない
-  const sheetsOk = Object.keys(HEADERS).filter(function (name) { return name !== SHEET_POINTS; }).every(function (name) {
+  // Points（ポイント）と Wifi は使い始めたときに自動で作るので、なくても「シートが壊れている」とは見なさない
+  const sheetsOk = Object.keys(HEADERS).filter(function (name) { return name !== SHEET_POINTS && name !== SHEET_WIFI; }).every(function (name) {
     const sh = ss.getSheetByName(name);
     if (!sh || sh.getLastRow() === 0) return false;
     const have = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
@@ -1419,6 +1431,8 @@ function apiDashboard_(ctx) {
     // 表示件数より古いりれきは表示しない（非表示フラグは付けないので、カレンダーの日付からは見られる）
     history: choreRows.concat(moneyRows).sort(byNewest_).map(function (r) { return outRow_(r, me); }),
     historyLimit: limit,
+    // 「Youtubeを見る」（設定で有効にした家庭だけ。無効なら null）
+    wifi: wifiForChild_(child.UserId),
     // カレンダー用（日付・種類・状態・金額だけ）。お手伝い・増えた・つかったの印を日ごとに付ける
     calendar: visible.map(function (r) { return [dayOf_(r.Timestamp), r.Type, r.Status, Number(r.Amount) || 0]; }),
     today: {
@@ -1556,6 +1570,7 @@ function apiPending_(ctx) {
     pointPending: pointRows_().filter(function (r) { return r.Status === 'pending' && !isTrue_(r.Hidden); })
       .map(function (r) { return outPoint_(r, me, names); }),
     pointName: pointName_(),
+    wifi: wifiForParent_(),
     // 申請中以外の記録を「記録の日付」の新しい順に、最新の数件だけ（それより前は子の画面で見る・直す）
     history: rows.filter(function (r) { return r.Status !== 'pending'; })
       .sort(byDateDesc)
@@ -1897,6 +1912,163 @@ function apiSetPointName_(ctx) {
   return { message: '名前を「' + name + '」にしました。', name: name };
 }
 
+// ===================== 「Youtubeを見る」（お手伝い1回 → Wi-Fiを1回オン） =====================
+//
+// 流れ：子供が押す → Wifi シートに waiting の行 → 画面が呼び鈴（ntfy.sh）を鳴らす →
+//       ホームアシスタントが bridgeNext で取りに来る（running）→ Wi-Fiを切り替えて bridgeDone で知らせる（done / failed）
+// 呼び鈴には中身がない（鳴らされても、ここに waiting の行がなければ何も起きない）。家の外から家の中へはつながない。
+// 権利は保存せず、お手伝いと使用の記録から毎回数える（却下・取消すれば自動でへる。失敗・時間切れなら自動でもどる）
+
+const WIFI_WAIT_MS = 60 * 1000;      // 取りに来なければ時間切れ
+const WIFI_RUN_MS = 3 * 60 * 1000;   // 取りに来たのに結果が届かなければ失敗とみなす（あとで届けば done に直る）
+
+function wifiSettings_() {
+  const p = props_();
+  return {
+    on: p.getProperty('WIFI_ENABLED') === 'true',
+    max: Number(p.getProperty('WIFI_MAX')) || 2,
+    minutes: Number(p.getProperty('WIFI_MINUTES')) || 30,
+    needApprove: p.getProperty('WIFI_NEED_APPROVE') === 'true',
+    paired: !!p.getProperty('WIFI_KEY')
+  };
+}
+function wifiRows_() {
+  if (!ss_().getSheetByName(SHEET_WIFI)) return [];
+  return readTable_(SHEET_WIFI).rows.filter(function (r) { return r.Id; });
+}
+function ensureWifiSheet_() {
+  if (ss_().getSheetByName(SHEET_WIFI)) return;
+  const sh = ss_().insertSheet(SHEET_WIFI);
+  sh.getRange(1, 1, 1, HEADERS.Wifi.length).setValues([HEADERS.Wifi]);
+  sh.setFrozenRows(1);
+  invalidate_(SHEET_WIFI);
+}
+/** いまの状態。止まったままの waiting / running は時間で failed とみなす */
+function wifiStatusOf_(r) {
+  const age = Date.now() - new Date(r.UpdatedAt || r.Timestamp).getTime();
+  if (r.Status === 'waiting' && age > WIFI_WAIT_MS) return 'failed';
+  if (r.Status === 'running' && age > WIFI_RUN_MS) return 'failed';
+  return String(r.Status);
+}
+function wifiBusy_() {
+  return wifiRows_().some(function (r) { const s = wifiStatusOf_(r); return s === 'waiting' || s === 'running'; });
+}
+/** 残りの権利。古い順に、お手伝いで+1（上限まで）、使って-1 */
+function wifiRights_(childId) {
+  const cfg = wifiSettings_();
+  const start = new Date(props_().getProperty('WIFI_START') || 0).getTime();
+  const ev = [];
+  ledgerRows_().forEach(function (r) {
+    if (String(r.ChildId) !== String(childId) || !isCountedChore_(r)) return;
+    if (cfg.needApprove && r.Status !== 'approved') return;
+    const t = new Date(cfg.needApprove && r.ApprovedAt ? r.ApprovedAt : r.Timestamp).getTime();
+    if (t >= start) ev.push([t, 1]);
+  });
+  wifiRows_().forEach(function (r) {
+    if (r.Kind !== 'use' || String(r.ChildId) !== String(childId) || wifiStatusOf_(r) === 'failed') return;
+    const t = new Date(r.Timestamp).getTime();
+    if (t >= start) ev.push([t, -1]);
+  });
+  return ev.sort(function (a, b) { return a[0] - b[0]; })
+    .reduce(function (n, e) { return Math.max(0, Math.min(cfg.max, n + e[1])); }, 0);
+}
+function wifiState_() {
+  let s = null;
+  try { s = JSON.parse(props_().getProperty('WIFI_STATE')); } catch (e) { /* 下で空にする */ }
+  if (!s) return { on: false, until: '', at: '' };
+  // 終わりの時刻をすぎたか、終わりがなければ、時間割どおり（いまオンかどうかは、このアプリからは分からない）
+  if (!s.until || new Date(s.until).getTime() <= Date.now()) return { on: false, until: '', at: s.at };
+  return s;
+}
+function wifiForChild_(childId) {
+  const cfg = wifiSettings_();
+  if (!cfg.on) return null;
+  return { rights: wifiRights_(childId), max: cfg.max, minutes: cfg.minutes, needApprove: cfg.needApprove, paired: cfg.paired, state: wifiState_() };
+}
+function wifiForParent_() {
+  const cfg = wifiSettings_();
+  if (!cfg.on) return null;
+  return {
+    max: cfg.max, paired: cfg.paired, state: wifiState_(),
+    children: listUsers_().filter(function (u) { return u.Role === 'child' && isActive_(u); })
+      .map(function (u) { return { name: u.Name, rights: wifiRights_(u.UserId) }; })
+  };
+}
+function addWifi_(me, o) {
+  const cfg = wifiSettings_();
+  if (!cfg.on) throw new Error('「Youtubeを見る」は、いま使えない設定になっています。');
+  if (!cfg.paired) throw new Error('まだホームアシスタントとつながっていません。親が「設定」タブで接続コードを作ってください。');
+  if (wifiBusy_()) throw new Error('いま切り替えているところだよ。少しまってね。');
+  ensureWifiSheet_();
+  const id = newId_();
+  const now = new Date();
+  appendRow_(SHEET_WIFI, Object.assign({ Id: id, Timestamp: now, UpdatedAt: now, Status: 'waiting', RequestedBy: me.Name, RequestedById: me.UserId }, o));
+  // bell は呼び鈴の宛先。知られても「取りに来て」と鳴らせるだけ
+  return { id: id, bell: props_().getProperty('WIFI_TOPIC') };
+}
+
+function apiWifiUse_(ctx) {
+  const me = requireUser_(ctx.token, 'child');
+  const cfg = wifiSettings_();
+  const st = wifiState_();
+  if (cfg.on && st.on && st.until) {
+    throw new Error('いまは もうつかえるよ（' + Utilities.formatDate(new Date(st.until), tz_(), 'HH:mm') + 'まで）。');
+  }
+  if (cfg.on && wifiRights_(me.UserId) < 1) {
+    throw new Error(cfg.needApprove ? 'お手伝いをして、親に承認してもらうと見られるよ。' : 'お手伝いを1回すると、1回見られるよ。');
+  }
+  return addWifi_(me, { ChildId: me.UserId, Kind: 'use', Minutes: cfg.minutes });
+}
+/** 親の強制オン・オフ。次の時間割の切り替わりまで続く（子供の権利はへらない） */
+function apiWifiForce_(ctx) {
+  const me = requireUser_(ctx.token, 'parent');
+  return addWifi_(me, { Kind: ctx.args.on ? 'on' : 'off' });
+}
+/** 押したあとの結果待ち（画面が数秒おきに聞く） */
+function apiWifiStatus_(ctx) {
+  const me = requireUser_(ctx.token);
+  const r = wifiRows_().filter(function (x) { return String(x.Id) === String(ctx.args.id); })[0];
+  if (!r || (me.Role !== 'parent' && String(r.ChildId) !== me.UserId)) throw new Error('対象の記録が見つかりません。');
+  return { status: wifiStatusOf_(r), until: toIso_(r.Until), note: String(r.Note || '') };
+}
+/** ホームアシスタントとの合言葉を作り直す（前の接続コードは使えなくなる） */
+function apiWifiPair_(ctx) {
+  requireUser_(ctx.token, 'parent');
+  const rnd = function () { return Utilities.getUuid().replace(/-/g, ''); };
+  const key = rnd() + rnd();
+  const topic = 'okd-' + rnd();
+  props_().setProperty('WIFI_KEY', key);
+  props_().setProperty('WIFI_TOPIC', topic);
+  return { key: key, topic: topic };
+}
+
+function requireBridge_(ctx) {
+  const key = props_().getProperty('WIFI_KEY');
+  if (!key || String(ctx.args.key || '') !== key) throw new Error('接続コードがちがいます。');
+}
+/** ホームアシスタントが取りに来る。待っているものを1つ渡して running にする（なければ null） */
+function apiBridgeNext_(ctx) {
+  requireBridge_(ctx);
+  const r = wifiRows_().filter(function (x) { return wifiStatusOf_(x) === 'waiting'; })[0];
+  if (!r) return null;
+  updateRow_(SHEET_WIFI, r._row, { Status: 'running', UpdatedAt: new Date() });
+  return { id: String(r.Id), kind: String(r.Kind), minutes: Number(r.Minutes) || 0 };
+}
+function apiBridgeDone_(ctx) {
+  requireBridge_(ctx);
+  const a = ctx.args;
+  const r = wifiRows_().filter(function (x) { return String(x.Id) === String(a.id); })[0];
+  if (!r) throw new Error('対象の記録が見つかりません。');
+  const until = a.until && !isNaN(new Date(a.until)) ? new Date(a.until) : '';
+  updateRow_(SHEET_WIFI, r._row, {
+    Status: a.ok ? 'done' : 'failed', Until: until, Note: String(a.note || '').substring(0, 100), UpdatedAt: new Date()
+  });
+  if (a.on !== undefined) {
+    props_().setProperty('WIFI_STATE', JSON.stringify({ on: !!a.on, until: until ? until.toISOString() : '', at: new Date().toISOString() }));
+  }
+  return { message: 'ok' };
+}
+
 // ===================== 設定 =====================
 
 function apiSettings_(ctx) {
@@ -1906,7 +2078,8 @@ function apiSettings_(ctx) {
     appName: appName_(), appIcon: appIcon_(), spreadsheetUrl: ss_().getUrl(), devices: listDevices_(),
     globalLockUntil: g ? new Date(g).toISOString() : '', version: SERVER_VERSION,
     bonusSameDay: sameDayBonusOn_(), bonusStreak: streakBonusOn_(),
-    allowance: allowanceSettings_(), historyLimit: historyLimit_(), interest: interestSettings_()
+    allowance: allowanceSettings_(), historyLimit: historyLimit_(), interest: interestSettings_(),
+    wifi: wifiSettings_()
   };
 }
 
@@ -1947,6 +2120,19 @@ function apiSaveSettings_(ctx) {
     if (a.interest.on && !(rate > 0 && rate <= INTEREST_MAX_RATE)) throw new Error('りそくは 0.1〜' + INTEREST_MAX_RATE + '% で入力してください。');
     if (rate > 0 && !(interestSettings_().rate > 0)) p.setProperty('INTEREST_YEN_START', thisMonth_());
     p.setProperty('INTEREST_YEN_RATE', String(rate));
+  }
+  if (a.wifi) {
+    const w = a.wifi;
+    const max = Math.round(Number(w.max));
+    const min = Math.round(Number(w.minutes));
+    if (!(max >= 1 && max <= 10)) throw new Error('ためられる回数は1〜10回で入力してください。');
+    if (!(min >= 5 && min <= 240)) throw new Error('1回の時間は5〜240分で入力してください。');
+    // 有効にしたときから数える（それより前のお手伝いは権利にしない）
+    if (w.on && !wifiSettings_().on) p.setProperty('WIFI_START', new Date().toISOString());
+    p.setProperty('WIFI_ENABLED', w.on ? 'true' : 'false');
+    p.setProperty('WIFI_MAX', String(max));
+    p.setProperty('WIFI_MINUTES', String(min));
+    p.setProperty('WIFI_NEED_APPROVE', w.needApprove ? 'true' : 'false');
   }
   return { message: '設定を保存しました。' };
 }

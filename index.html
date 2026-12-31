@@ -113,6 +113,13 @@
     <button data-tab="zukan">ずかん<span class="tab-dot hidden" id="zukanDot">●</span></button>
   </div>
 
+  <!-- 「Youtubeを見る」：お手伝い1回で1回、Wi-Fiをオンにできる（設定で有効にした家庭だけ） -->
+  <div class="wifi-card hidden" id="wifiCard">
+    <button class="btn wifi-btn" id="btnWifiUse">▶ Youtubeを見る</button>
+    <div class="wifi-tickets" id="wifiTickets"></div>
+    <div class="wifi-note" id="wifiNote"></div>
+  </div>
+
   <!-- ざんだか：残高・おこづかい・ボーナス・つかったきろく・お手伝い以外のりれき -->
   <div class="pane" id="childPaneMoney">
     <div class="balance-card">
@@ -271,6 +278,15 @@
   </div>
 
   <div class="pane" id="parentPanePending">
+    <div class="wifi-card hidden" id="wifiParentCard">
+      <div class="wifi-title">Youtube用のWi-Fi</div>
+      <div class="wifi-note" id="wifiParentNote"></div>
+      <div class="pt-add-row">
+        <button class="btn btn-main" id="btnWifiOn">強制オン</button>
+        <button class="btn btn-danger" id="btnWifiOff">強制オフ</button>
+      </div>
+      <div class="note">次の時間割の切り替わりまで続きます。切り替えるとき、ほかのWi-Fiも数秒切れることがあります。</div>
+    </div>
     <div class="section-title">承認待ち</div>
     <div id="pendingList"></div>
     <div class="section-title">りれき（最新3件）</div>
@@ -337,6 +353,21 @@
     <div class="form">
       <input type="number" id="setHistoryLimit" inputmode="numeric" min="5" max="500">
       <div class="note">子供の画面のりれきは、最新のこの件数だけ表示します。それより前はカレンダーの日付から見られます。</div>
+    </div>
+
+    <div id="setWifiBox" class="hidden">
+      <div class="section-title">Youtubeを見る（お手伝いでWi-Fiをオン）</div>
+      <div class="form">
+        <label class="check"><input type="checkbox" id="setWifiOn"> 子供の画面に「Youtubeを見る」を出す</label>
+        <label class="lbl" for="setWifiMinutes">1回の時間（分）</label>
+        <input type="number" id="setWifiMinutes" inputmode="numeric" min="5" max="240">
+        <label class="lbl" for="setWifiMax">ためられる回数（最大）</label>
+        <input type="number" id="setWifiMax" inputmode="numeric" min="1" max="10">
+        <label class="check"><input type="checkbox" id="setWifiApprove"> 親が承認してから1回にする</label>
+        <div class="note">チェックなしなら、子供がお手伝いを送るとすぐ1回になります（却下すると、その分はへります）。ホームアシスタントの「Kids Wi-Fi」が必要です。</div>
+        <button type="button" class="btn btn-sub" id="btnWifiPair">🔗 接続コードを作る</button>
+        <div class="note" id="wifiPairNote"></div>
+      </div>
     </div>
     <button class="btn btn-main" id="btnSaveSettings">設定を保存</button>
 

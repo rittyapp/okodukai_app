@@ -192,40 +192,22 @@ function iconPng(look, size) {
   return c.toDataURL('image/png');
 }
 
-/** アプリ名・アイコンを画面・タブ名・ホーム画面追加用の情報（manifest）に反映 */
+/** アプリ名・アイコンを画面・タブ名・ホーム画面のアイコンに反映 */
 function applyLook(look) {
   look = Object.assign({}, DEFAULT_LOOK, look || {});
   lsSet('okd_look', JSON.stringify(look));
   document.title = look.name;
   $('metaAppleTitle').setAttribute('content', look.name);
   $('loginAppName').textContent = look.name;
-  // ホーム画面用のPNGアイコンは、絵文字＋背景色からその場で描く
-  let icon192 = BASE_URL + 'icons/icon.svg';
-  let icon512 = icon192;
+  // ホーム画面用のPNGアイコンは、絵文字＋背景色からその場で描く。
+  // manifest は使わない：start_url が接続先（?api=）を落とし、端末の保存が消えると初期設定の画面に戻ってしまうため。
+  // manifest がなければ、ホーム画面のアイコンはいま開いているURL（?api= つき）をそのまま開く
   try {
-    icon192 = iconPng(look, 192);
-    icon512 = iconPng(look, 512);
     document.querySelector('link[rel="apple-touch-icon"]').href = iconPng(look, 180);
     if (look.emoji !== DEFAULT_LOOK.emoji || look.color !== DEFAULT_LOOK.color) {
-      document.querySelector('link[rel="icon"]').href = icon192;
+      document.querySelector('link[rel="icon"]').href = iconPng(look, 192);
     }
   } catch (e) { /* 描画できない環境では標準のSVGアイコンのまま */ }
-  const manifest = {
-    name: look.name,
-    short_name: look.name.slice(0, 12),
-    start_url: API_URL ? shareUrl() : BASE_URL,
-    scope: BASE_URL,
-    display: 'standalone',
-    background_color: '#fdf6ec',
-    theme_color: '#ffb43d',
-    icons: [
-      { src: icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: BASE_URL + 'icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }
-    ]
-  };
-  const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
-  $('linkManifest').href = URL.createObjectURL(blob);
 }
 
 function cachedLook() {
@@ -262,6 +244,8 @@ async function boot() {
   const hash = new URLSearchParams(location.hash.slice(1));
   // アドレスバーには常に ?api= を残す（iPhoneの「ホーム画面に追加」はこのURLを使う）
   history.replaceState(null, '', shareUrl());
+  // 端末の空きが減ったときに保存が消されにくいように頼む（断られても動く）
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* 同上 */ }
   if (hash.get('id_token') || hash.get('error')) {
     showLogin();
     loadConfig();

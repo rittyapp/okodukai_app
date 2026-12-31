@@ -13,7 +13,6 @@
 <meta property="og:site_name" content="パパ貯金">
 <meta property="og:description" content="お小遣い帳">
 <meta property="og:type" content="website">
-<link rel="manifest" href="manifest.json" id="linkManifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon.svg">
 <script>
@@ -35,8 +34,17 @@
 
 <!-- ============ 初期設定（接続先が未登録のとき） ============ -->
 <section id="screenSetup" class="screen hidden">
-  <h1 class="app-title">🐷パパ貯金 はじめかた</h1>
+  <h1 class="app-title">🐷パパ貯金</h1>
   <div class="card">
+    <p><b>おうちのQRコードをよみとってね</b></p>
+    <ol class="steps">
+      <li>使えているおうちの人のスマホで、ログイン画面の<b>「共有QRコード」</b>を開く</li>
+      <li>このスマホの<b>カメラ</b>でよみとって、出てきたリンクを開く</li>
+      <li>開いたページを<b>ホーム画面に追加</b>する（前のアイコンは消してね）</li>
+    </ol>
+  </div>
+  <details class="card">
+    <summary>はじめて使う家庭の準備（親が1回だけ）</summary>
     <p>このアプリは、<b>あなたのGoogleスプレッドシート</b>にデータを保存します。最初に親が1回だけ準備します（無料）。</p>
     <ol class="steps">
       <li>
@@ -59,8 +67,7 @@
         <div class="note">※ 現在「Googleでログイン」はテスト公開中です。使う前に、管理者へGmailアドレスを伝えて登録してもらってください（README参照）。</div></li>
     </ol>
     <div class="msg hidden" id="setupMsg"></div>
-  </div>
-  <p class="note center">家族から共有QRコードを受け取った人は、それを読み取るだけで使えます。</p>
+  </details>
 </section>
 
 <!-- ============ ログイン画面 ============ -->

@@ -43,7 +43,7 @@
  */
 
 // ===================== 設定値 =====================
-const SERVER_VERSION = '3.10.0';
+const SERVER_VERSION = '3.11.0';
 
 // 公開してよい情報のみ。クライアントIDはブラウザに渡る前提の値で、秘密ではない。
 const DEFAULT_OAUTH_CLIENT_ID = '337708567191-tpqbqqinfgm5bpje56ccdj2gmkphdngi.apps.googleusercontent.com';
@@ -2062,10 +2062,13 @@ function apiWifiEnd_(ctx) {
   if (!wifiMine_(me.UserId, wifiState_())) throw new Error('いまは 止められないよ。');
   return addWifi_(me, { ChildId: me.UserId, Kind: 'end' });
 }
-/** 親の強制オン・オフ。次の時間割の切り替わりまで続く（子供の権利はへらない） */
+/** 親の強制オン・オフ。オンは選んだ時間（分）で自動でオフ、オフは次の時間割の切り替わりまで（子供の権利はへらない） */
 function apiWifiForce_(ctx) {
   const me = requireUser_(ctx.token, 'parent');
-  return addWifi_(me, { Kind: ctx.args.on ? 'on' : 'off' });
+  if (!ctx.args.on) return addWifi_(me, { Kind: 'off' });
+  const min = Number(ctx.args.minutes) || 60; // 古い画面からは時間が来ない
+  if ([30, 60, 120].indexOf(min) < 0) throw new Error('時間は 30分・1時間・2時間 から選んでください。');
+  return addWifi_(me, { Kind: 'on', Minutes: min });
 }
 /** 押したあとの結果待ち（画面が数秒おきに聞く） */
 function apiWifiStatus_(ctx) {

@@ -1106,14 +1106,28 @@ function renderParentWifi(w) {
       (w.children.length ? 'のこり：' + w.children.map((c) => c.name + ' ' + c.rights + '回').join('、') : '');
 }
 
+/** 親のオンの時間を選ぶ。押したらすぐ決まる。やめたら 0 */
+async function askWifiMinutes() {
+  let minutes = 0;
+  const p = dialog('何分オンにしますか？', '<div class="wifi-times">' + [[30, '30分'], [60, '1時間'], [120, '2時間']]
+    .map((x) => '<button class="btn btn-main" data-min="' + x[0] + '">' + x[1] + '</button>').join('') + '</div><div class="note">時間がきたら自動でオフになります。</div>');
+  $('dlgOk').classList.add('hidden');
+  $('dlgBody').querySelectorAll('[data-min]').forEach((b) => { b.onclick = () => { minutes = Number(b.dataset.min); }; });
+  const ok = await p;
+  $('dlgOk').classList.remove('hidden');
+  return ok ? minutes : 0;
+}
+
 async function forceWifi() {
   if (WIFI_BUSY || !WIFI_PARENT) return;
   const on = !wifiNow(WIFI_PARENT.state).on;
+  const minutes = on ? await askWifiMinutes() : 0;
+  if (on && !minutes) return;
   WIFI_BUSY = on ? 'on' : 'off';
   renderParentWifi(WIFI_PARENT);
   try {
-    await waitWifi((await api('wifiForce', { on }, uuid())).id);
-    toast(on ? 'オンにしました。' : 'オフにしました。');
+    const s = await waitWifi((await api('wifiForce', { on, minutes }, uuid())).id);
+    toast(!on ? 'オフにしました。' : 'オンにしました。' + (s.until ? '（' + wifiHm(s.until) + 'まで）' : ''));
   } catch (e) { fail(e); }
   WIFI_BUSY = '';
   if (!CHILD && ME) { renderParentWifi(WIFI_PARENT); refreshPending(); }

@@ -415,6 +415,8 @@ dialog h3 { margin: 0 0 8px; font-size: 17px; }
 .wifi-switch[aria-checked=true]::before { left: 44px; }
 .wifi-switch:disabled { opacity: .45; cursor: default; }
 .wifi-switch.busy { opacity: 1; animation: wifiBusy 1s ease-in-out infinite alternate; }
+.wifi-times { display: grid; gap: 10px; margin-bottom: 8px; }
+.wifi-times .btn { width: 100%; margin: 0; font-size: 18px; }
 @keyframes wifiBusy { from { opacity: 1; } to { opacity: .45; } }
 .wifi-tickets { font-weight: bold; margin-top: 6px; }
 .wifi-note { font-size: 13px; margin-top: 4px; }

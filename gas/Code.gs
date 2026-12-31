@@ -2170,6 +2170,9 @@ function apiBridgeState_(ctx) {
 //   署名の鍵   … スクリプトプロパティ PUSH_VAPID。最初の1台が通知をオンにしたときに自動で作る（人に見せない）
 // 送るのは書き込みが終わってロックを外した後。通知に失敗しても、申請そのものは必ず成功する。
 
+// 大きな整数。Apps Script のエディタは「1n」の書き方を受け付けないので、名前をつけて使う
+const B0_ = BigInt(0), B1_ = BigInt(1), B2_ = BigInt(2), B3_ = BigInt(3), B4_ = BigInt(4), B8_ = BigInt(8), B127_ = BigInt(127), B255_ = BigInt(255);
+
 const PUSH_PREFIX = 'PUSH_DEV_';
 const PUSH_TTL_S = 24 * 60 * 60;       // 端末の電源が切れていても、1日以内なら後から届く
 const PUSH_JWT_EXP_S = 12 * 60 * 60;   // 署名の有効期間（決まりで24時間まで）
@@ -2330,16 +2333,16 @@ function aesGcm_(key, nonce, plain) {
   }
   // GHASH（追加データなし）
   const h = bytesNum_(aesBlock_(w, new Array(16).fill(0)));
-  const R = 0xe1n << 120n;
+  const R = BigInt(0xe1) << BigInt(120);
   const mulH = function (x) {
-    let z = 0n, v = h;
-    for (let i = 127n; i >= 0n; i--) {
-      if ((x >> i) & 1n) z ^= v;
-      v = v & 1n ? (v >> 1n) ^ R : v >> 1n;
+    let z = B0_, v = h;
+    for (let i = B127_; i >= B0_; i--) {
+      if ((x >> i) & B1_) z ^= v;
+      v = v & B1_ ? (v >> B1_) ^ R : v >> B1_;
     }
     return z;
   };
-  let y = 0n;
+  let y = B0_;
   for (let i = 0; i < out.length; i += 16) {
     const b = out.slice(i, i + 16);
     while (b.length < 16) b.push(0);
@@ -2388,41 +2391,41 @@ function aesBlock_(w, input) {
 
 // ---------- 楕円曲線 P-256（点は [x, y]、計算中は [X, Y, Z]） ----------
 
-const EC_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
-const EC_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
-const EC_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
-const EC_G = [0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n,
-  0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n];
-function mod_(a, m) { const r = a % m; return r < 0n ? r + m : r; }
+const EC_P = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+const EC_N = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+const EC_B = BigInt('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b');
+const EC_G = [BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'),
+  BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')];
+function mod_(a, m) { const r = a % m; return r < B0_ ? r + m : r; }
 function inv_(a, m) {
-  let r0 = m, r1 = mod_(a, m), t0 = 0n, t1 = 1n;
+  let r0 = m, r1 = mod_(a, m), t0 = B0_, t1 = B1_;
   while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [t0, t1] = [t1, t0 - q * t1]; }
   return mod_(t0, m);
 }
 function onCurve_(p) {
-  return p[0] < EC_P && p[1] < EC_P && mod_(p[1] * p[1] - p[0] * p[0] * p[0] + 3n * p[0] - EC_B, EC_P) === 0n;
+  return p[0] < EC_P && p[1] < EC_P && mod_(p[1] * p[1] - p[0] * p[0] * p[0] + B3_ * p[0] - EC_B, EC_P) === B0_;
 }
 function dblPoint_(a) {
   const X = a[0], Y = a[1], Z = a[2];
-  if (!Z || !Y) return [1n, 1n, 0n];
+  if (!Z || !Y) return [B1_, B1_, B0_];
   const d = Z * Z % EC_P, g = Y * Y % EC_P, b = X * g % EC_P;
-  const al = 3n * mod_(X - d, EC_P) * (X + d) % EC_P;
-  const X3 = mod_(al * al - 8n * b, EC_P);
-  return [X3, mod_(al * (4n * b - X3) - 8n * g * g, EC_P), 2n * Y * Z % EC_P];
+  const al = B3_ * mod_(X - d, EC_P) * (X + d) % EC_P;
+  const X3 = mod_(al * al - B8_ * b, EC_P);
+  return [X3, mod_(al * (B4_ * b - X3) - B8_ * g * g, EC_P), B2_ * Y * Z % EC_P];
 }
 /** a（計算中の形）＋ b（[x, y]） */
 function addPoint_(a, b) {
-  if (!a[2]) return [b[0], b[1], 1n];
+  if (!a[2]) return [b[0], b[1], B1_];
   const zz = a[2] * a[2] % EC_P;
   const h = mod_(b[0] * zz - a[0], EC_P), r = mod_(b[1] * zz * a[2] - a[1], EC_P);
-  if (!h) return r ? [1n, 1n, 0n] : dblPoint_(a);
+  if (!h) return r ? [B1_, B1_, B0_] : dblPoint_(a);
   const hh = h * h % EC_P, hhh = h * hh % EC_P, v = a[0] * hh % EC_P;
-  const X3 = mod_(r * r - hhh - 2n * v, EC_P);
+  const X3 = mod_(r * r - hhh - B2_ * v, EC_P);
   return [X3, mod_(r * (v - X3) - a[1] * hhh, EC_P), a[2] * h % EC_P];
 }
 function mulPoint_(k, p) {
-  let q = [1n, 1n, 0n];
-  for (let i = 255n; i >= 0n; i--) { q = dblPoint_(q); if ((k >> i) & 1n) q = addPoint_(q, p); }
+  let q = [B1_, B1_, B0_];
+  for (let i = B255_; i >= B0_; i--) { q = dblPoint_(q); if ((k >> i) & B1_) q = addPoint_(q, p); }
   const zi = inv_(q[2], EC_P), z2 = zi * zi % EC_P;
   return [q[0] * z2 % EC_P, q[1] * z2 * zi % EC_P];
 }
@@ -2458,7 +2461,7 @@ function sha256_(b) { return unsigned_(Utilities.computeDigest(Utilities.DigestA
 function hmac_(key, b) { return unsigned_(Utilities.computeHmacSha256Signature(signed_(b), signed_(key))); }
 /** 乱数32バイト（getUuid は暗号用の乱数で作られる。3つ分をまとめて混ぜる） */
 function randBytes_() { return sha256_(strBytes_(newId_() + newId_() + newId_())); }
-function randScalar_() { return bytesNum_(randBytes_()) % (EC_N - 1n) + 1n; }
+function randScalar_() { return bytesNum_(randBytes_()) % (EC_N - B1_) + B1_; }
 
 // ===================== 設定 =====================
 

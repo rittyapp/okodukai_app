@@ -631,13 +631,10 @@ function clearSession() {
 
 function logout() {
   const t = TOKEN;
-  // 通知をオンにした親がログアウトしたら、この端末への通知も止める（次に同じ親がログインすると自動で戻る）
-  // 子供はそのまま届く（子供のログインは画面を閉じるだけで切れるので、止めると届かなくなるため）
-  const drop = t && ME && ME.role === 'parent' && pushStatus() === 'on' ? pushDrop(true) : null;
+  // v3.13.1：ログアウトしても通知は止めない（親も子供も）。同じ端末で親と子供が入れかわって使うので、
+  // 止めると「子供が申請したのに親に届かない」になる。止めるのは「申請の通知」をオフにしたときだけ
   clearSession();
-  // api() は呼んだ時点の TOKEN を使う。通知の解除が済んでからログインを消す
-  const bye = () => { const now = TOKEN; TOKEN = t; api('logout').catch(() => {}); TOKEN = now; };
-  if (drop) drop.then(bye); else if (t) bye();
+  if (t) { const now = TOKEN; TOKEN = t; api('logout').catch(() => {}); TOKEN = now; }
   showLogin();
   loginMsg('');
 }
@@ -2137,7 +2134,7 @@ async function repair() {
 // ===================== 通知（親＝申請が来た、子供＝承認・却下された） =====================
 // sw.js は通知を出すためだけに使う（ファイルのキャッシュはしない）。
 // okd_push … {ep: この端末の宛先, at: {ユーザーID: 最後に登録した時刻}}。兄弟や親子で同じ端末を使えるよう、何人でも入る。
-//            0 は「ログアウトで止めている。次のログインで戻す」
+//            0 は v3.13.0 までの「ログアウトで止めている」印。次にその人がログインしたときに登録し直す
 
 let PUSH_BUSY = false;
 
